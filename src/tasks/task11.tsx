@@ -480,6 +480,10 @@ function getTargetPromptAndField(char: Character): { prompt: string; field: 'nam
   return { prompt: 'имя или фамилию этого героя', field: 'any' };
 }
 
+function stripHeroFromPrompt(prompt: string): string {
+  return prompt.replace(/\s*этого героя$/i, '').replace(/^его\s+/i, '').trim();
+}
+
 function mergeRelationAcceptedAnswers(baseAnswers: string[], rel?: Relation | null): string[] {
   if (!rel?.acceptedAnswers || rel.acceptedAnswers.length === 0) {
     return baseAnswers;
@@ -487,27 +491,145 @@ function mergeRelationAcceptedAnswers(baseAnswers: string[], rel?: Relation | nu
   return Array.from(new Set([...baseAnswers, ...rel.acceptedAnswers]));
 }
 
-function getRelationQuestionData(candWork: Work, rel: Relation, rootDir: string): {
+function normalizeLeakText(text: string): string {
+  return text.toLowerCase().replace(/ё/g, 'е');
+}
+
+function extractWordTokens(text: string): string[] {
+  return normalizeLeakText(text).match(/[а-яa-z0-9]+/gi) || [];
+}
+
+function commonPrefixLength(a: string, b: string): number {
+  const len = Math.min(a.length, b.length);
+  let i = 0;
+  while (i < len && a[i] === b[i]) {
+    i++;
+  }
+  return i;
+}
+
+export function hasAnswerLeak(statement: string, acceptedAnswers: string[]): boolean {
+  const statementTokens = extractWordTokens(statement);
+  if (statementTokens.length === 0) return false;
+
+  for (const ans of acceptedAnswers) {
+    const ansTokens = extractWordTokens(ans);
+    for (const ansWord of ansTokens) {
+      if (!ansWord) continue;
+      if (ansWord.length < 4) {
+        if (statementTokens.includes(ansWord)) {
+          return true;
+        }
+      } else {
+        const stem = ansWord.slice(0, 4);
+        if (statementTokens.some(token => token.startsWith(stem))) {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
+export function isShortRelationKind(kind: string): boolean {
+  const trimmed = kind.trim();
+  if (!trimmed || trimmed.includes(',')) return false;
+
+  const words = trimmed.split(/\s+/);
+  if (words.length === 0 || words.length > 2) return false;
+
+  const normalizedWords = words.map(w =>
+    normalizeLeakText(w).replace(/[^а-яa-z0-9-]/gi, '')
+  );
+
+  for (const w of normalizedWords) {
+    if (!w) return false;
+    if (w === 'и' || w.startsWith('котор') || w.startsWith('ставш')) {
+      return false;
+    }
+  }
+
+  // Reject 2-word participial phrases (причастные обороты)
+  if (words.length === 2) {
+    const participlePattern = /(ущ|ющ|ащ|ящ|вш|енн|нн)(ый|ая|ое|ые|ого|ому|ым|ом|ой|ую|ых|ыми)$/;
+    if (normalizedWords.some(w => participlePattern.test(w))) {
+      return false;
+    }
+  }
+
+  return true;
+}
+
+export function findRelationTargetChar(
+  candWork: Work,
+  rel: Relation,
+  fromChar: Character
+): Character | null {
+  const normCollapse = (s: string) => normalizeLeakText(s).replace(/\s+/g, ' ').trim();
+  const targetNorm = normCollapse(rel.targetName);
+  if (!targetNorm) return null;
+
+  const candidates = candWork.characters.filter(c => c.id !== fromChar.id);
+
+  const exactMatches = candidates.filter(c => {
+    const forms = [
+      c.name,
+      c.surname,
+      c.name && c.surname ? `${c.name} ${c.surname}` : undefined,
+      c.name && c.patronymic ? `${c.name} ${c.patronymic}` : undefined,
+      c.id,
+    ]
+      .filter((v): v is string => !!v && !!v.trim())
+      .map(normCollapse);
+    return forms.includes(targetNorm);
+  });
+
+  if (exactMatches.length === 1) {
+    return exactMatches[0];
+  }
+  if (exactMatches.length > 1) {
+    return null;
+  }
+
+  // Fallback for oblique cases: stem-prefix match >= 4 chars if uniquely resolved
+  const targetTokens = extractWordTokens(rel.targetName);
+  const prefixMatches = candidates.filter(c => {
+    const charTokens = [c.name, c.surname, c.patronymic]
+      .filter((v): v is string => !!v && !!v.trim())
+      .flatMap(v => extractWordTokens(v));
+    return targetTokens.some(tt =>
+      charTokens.some(ct => commonPrefixLength(tt, ct) >= 4)
+    );
+  });
+
+  return prefixMatches.length === 1 ? prefixMatches[0] : null;
+}
+
+export type RelationL2RejectionReason = 'kind' | 'target_not_found' | 'leak';
+
+export interface RelationQuestionResult {
   statement: string;
   targetChar: Character;
   targetPrompt: string;
   chosenClueText: string;
   acceptedAnswers: string[];
-} | null {
-  const fromChar = candWork.characters.find(c => c.id === rel.fromId);
-  if (!fromChar) return null;
+}
 
-  let res: {
-    statement: string;
-    targetChar: Character;
-    targetPrompt: string;
-    chosenClueText: string;
-    acceptedAnswers: string[];
-  } | null = null;
+export function evaluateRelationQuestionData(
+  candWork: Work,
+  rel: Relation,
+  rootDir: string
+): { data: RelationQuestionResult | null; reason?: RelationL2RejectionReason } {
+  const fromChar = candWork.characters.find(c => c.id === rel.fromId);
+  if (!fromChar) {
+    return { data: null, reason: 'target_not_found' };
+  }
+
+  let res: RelationQuestionResult | null = null;
 
   if (candWork.id === 'chehov_hameleon' && rel.fromId === 'vladimir') {
     const vladimir = candWork.characters.find(c => c.id === 'vladimir');
-    if (!vladimir) return null;
+    if (!vladimir) return { data: null, reason: 'target_not_found' };
     const targetPrompt = 'его имя';
     const statement = `В одном из произведений, тексты которых приведены в каталоге ${rootDir}, упоминается генерал Жигалов. Назовите брата генерала Жигалова. С помощью поисковых средств операционной системы и текстового редактора или браузера выясните ${targetPrompt}.`;
     res = {
@@ -519,8 +641,8 @@ function getRelationQuestionData(candWork: Work, rel: Relation, rootDir: string)
     };
   } else if (candWork.id === 'chehov_loshadinaya_familiya' && rel.fromId === 'ivan_evseich') {
     const ivan = candWork.characters.find(c => c.id === 'ivan_evseich');
-    if (!ivan) return null;
-    const targetPrompt = 'имя или отчество этого героя';
+    if (!ivan) return { data: null, reason: 'target_not_found' };
+    const targetPrompt = 'его имя или отчество';
     const statement = `В одном из произведений, тексты которых приведены в каталоге ${rootDir}, упоминается генерал-майор Булдеев. Назовите приказчика генерала Булдеева. С помощью поисковых средств операционной системы и текстового редактора или браузера выясните ${targetPrompt}.`;
     res = {
       statement,
@@ -549,7 +671,7 @@ function getRelationQuestionData(candWork: Work, rel: Relation, rootDir: string)
   } else if (candWork.id === 'chehov_tolstyi_i_tonkiy') {
     if (rel.fromId === 'misha') {
       const porfiriy = candWork.characters.find(c => c.id === 'porfiriy');
-      if (!porfiriy) return null;
+      if (!porfiriy) return { data: null, reason: 'target_not_found' };
       const targetPrompt = 'его имя';
       const statement = `В одном из произведений, тексты которых приведены в каталоге ${rootDir}, действует персонаж Миша (толстый). Назовите друга детства персонажа Миша. С помощью поисковых средств операционной системы и текстового редактора или браузера выясните ${targetPrompt}.`;
       res = {
@@ -561,7 +683,7 @@ function getRelationQuestionData(candWork: Work, rel: Relation, rootDir: string)
       };
     } else if (rel.fromId === 'porfiriy') {
       const misha = candWork.characters.find(c => c.id === 'misha');
-      if (!misha) return null;
+      if (!misha) return { data: null, reason: 'target_not_found' };
       const targetPrompt = 'его имя';
       const statement = `В одном из произведений, тексты которых приведены в каталоге ${rootDir}, действует персонаж Порфирий (тонкий). Назовите друга детства персонажа Порфирий. С помощью поисковых средств операционной системы и текстового редактора или браузера выясните ${targetPrompt}.`;
       res = {
@@ -575,34 +697,47 @@ function getRelationQuestionData(candWork: Work, rel: Relation, rootDir: string)
   }
 
   if (!res) {
-    let targetChar = candWork.characters.find(c => c.id === rel.targetName || c.surname === rel.targetName || c.name === rel.targetName);
-    if (!targetChar) {
-      targetChar = candWork.characters.find(c => c.id === rel.fromId);
-      if (!targetChar) return null;
+    if (!isShortRelationKind(rel.kind)) {
+      return { data: null, reason: 'kind' };
     }
+
+    const targetChar = findRelationTargetChar(candWork, rel, fromChar);
+    if (!targetChar || targetChar.id === fromChar.id) {
+      return { data: null, reason: 'target_not_found' };
+    }
+
     const fromName = [fromChar.name, fromChar.surname].filter(Boolean).join(' ') || fromChar.role;
-    const { prompt: targetPrompt, field: targetField } = getTargetPromptAndField(targetChar);
-    const statement = `В одном из произведений, тексты которых приведены в каталоге ${rootDir}, упоминается персонаж ${fromName}. Назовите ${rel.kind} персонажа ${fromName}. С помощью поисковых средств операционной системы и текстового редактора или браузера выясните ${targetPrompt}.`;
+    const { prompt: basePrompt, field: targetField } = getTargetPromptAndField(targetChar);
+    const shortPrompt = stripHeroFromPrompt(basePrompt);
+    const targetPrompt = `${shortPrompt} другого героя`;
+    const statement = `В одном из произведений, тексты которых приведены в каталоге ${rootDir}, упоминается персонаж ${fromName} — ${rel.kind} другого героя. С помощью поисковых средств операционной системы и текстового редактора или браузера выясните ${shortPrompt} другого героя.`;
     res = {
       statement,
       targetChar,
       targetPrompt,
-      chosenClueText: `связь: ${rel.kind} персонажа ${fromName}`,
+      chosenClueText: `связь: ${fromName} — ${rel.kind} другого героя`,
       acceptedAnswers: getAcceptedSingleWordAnswers(targetChar, targetField)
     };
   }
 
-  if (res) {
-    return {
-      ...res,
-      acceptedAnswers: mergeRelationAcceptedAnswers(res.acceptedAnswers, rel)
-    };
+  const finalAccepted = mergeRelationAcceptedAnswers(res.acceptedAnswers, rel);
+  if (finalAccepted.length === 0 || hasAnswerLeak(res.statement, finalAccepted)) {
+    return { data: null, reason: 'leak' };
   }
 
-  return null;
+  return {
+    data: {
+      ...res,
+      acceptedAnswers: finalAccepted
+    }
+  };
 }
 
-function getAboutIdQuestionData(candWork: Work, phrase: Phrase, rootDir: string): {
+function getRelationQuestionData(candWork: Work, rel: Relation, rootDir: string): RelationQuestionResult | null {
+  return evaluateRelationQuestionData(candWork, rel, rootDir).data;
+}
+
+export function getAboutIdQuestionData(candWork: Work, phrase: Phrase, rootDir: string): {
   statement: string;
   targetChar: Character;
   targetPrompt: string;
@@ -619,19 +754,22 @@ function getAboutIdQuestionData(candWork: Work, phrase: Phrase, rootDir: string)
     : (speakerChar?.role || 'герой');
 
   const { prompt: targetPrompt, field: targetField } = getTargetPromptAndField(aboutChar);
+  const acceptedAnswers = getAcceptedSingleWordAnswers(aboutChar, targetField);
+  if (acceptedAnswers.length === 0) return null;
 
   const statement = `В одном из произведений, тексты которых приведены в каталоге ${rootDir}, персонаж ${speakerName} произносит реплику: «${phrase.quote}». О ком говорит персонаж ${speakerName}? С помощью поисковых средств операционной системы и текстового редактора или браузера выясните ${targetPrompt}.`;
+  if (hasAnswerLeak(statement, acceptedAnswers)) return null;
 
   return {
     statement,
     targetChar: aboutChar,
     targetPrompt,
     chosenClueText: `реплика ${speakerName}: «${phrase.quote}»`,
-    acceptedAnswers: getAcceptedSingleWordAnswers(aboutChar, targetField)
+    acceptedAnswers
   };
 }
 
-function getSituationQuestionData(candWork: Work, sit: Situation, rootDir: string): {
+export function getSituationQuestionData(candWork: Work, sit: Situation, rootDir: string): {
   statement: string;
   targetChar: Character;
   targetPrompt: string;
@@ -642,19 +780,22 @@ function getSituationQuestionData(candWork: Work, sit: Situation, rootDir: strin
   if (!char) return null;
 
   const { prompt: targetPrompt, field: targetField } = getTargetPromptAndField(char);
+  const acceptedAnswers = getAcceptedSingleWordAnswers(char, targetField);
+  if (acceptedAnswers.length === 0) return null;
 
   const statement = `В одном из произведений, тексты которых приведены в каталоге ${rootDir}, описана такая ситуация: «${sit.text}». Выберите из описания подходящее для поиска слово и выясните ${targetPrompt}.`;
+  if (hasAnswerLeak(statement, acceptedAnswers)) return null;
 
   return {
     statement,
     targetChar: char,
     targetPrompt,
     chosenClueText: `описание ситуации: «${sit.text}»`,
-    acceptedAnswers: getAcceptedSingleWordAnswers(char, targetField)
+    acceptedAnswers
   };
 }
 
-function getLongPhraseQuestionData(candWork: Work, phrase: Phrase, rootDir: string): {
+export function getLongPhraseQuestionData(candWork: Work, phrase: Phrase, rootDir: string): {
   statement: string;
   targetChar: Character;
   targetPrompt: string;
@@ -666,21 +807,214 @@ function getLongPhraseQuestionData(candWork: Work, phrase: Phrase, rootDir: stri
   const speakerChar = candWork.characters.find(c => c.id === phrase.speakerId);
   if (!speakerChar || (!speakerChar.name && !speakerChar.surname)) return null;
 
-  const answerWords = [speakerChar.name, speakerChar.surname].filter((w): w is string => !!w);
-  if (answerWords.some(w => w.length >= 3 && phrase.quote.toLowerCase().includes(w.toLowerCase()))) {
-    return null;
-  }
-
   const { prompt: targetPrompt, field: targetField } = getTargetPromptAndField(speakerChar);
+  const acceptedAnswers = getAcceptedSingleWordAnswers(speakerChar, targetField);
+  if (acceptedAnswers.length === 0) return null;
+
   const statement = `В одном из произведений, тексты которых приведены в каталоге ${rootDir}, один из героев произносит фразу: «${phrase.quote}». С помощью поисковых средств операционной системы и текстового редактора или браузера выясните ${targetPrompt}.`;
+  if (hasAnswerLeak(statement, acceptedAnswers)) return null;
 
   return {
     statement,
     targetChar: speakerChar,
     targetPrompt,
     chosenClueText: `длинная цитата: «${phrase.quote}»`,
-    acceptedAnswers: getAcceptedSingleWordAnswers(speakerChar, targetField)
+    acceptedAnswers
   };
+}
+
+export function buildL1PhraseCandidate(candWork: Work, phrase: Phrase, locText: string): {
+  targetChar: Character;
+  statement: string;
+  chosenClueText: string;
+  targetPrompt: string;
+  acceptedAnswers: string[];
+} | null {
+  const char = candWork.characters.find(c => c.id === phrase.speakerId);
+  if (!char || char.acts === false || (!char.name && !char.surname)) return null;
+
+  const authorGenitive = getAuthorGenitive(candWork.author);
+  const { prompt: targetPrompt, field: targetField } = getTargetPromptAndField(char);
+  const acceptedAnswers = getAcceptedSingleWordAnswers(char, targetField);
+  if (acceptedAnswers.length === 0) return null;
+
+  const statement = `В одном из произведений ${authorGenitive}, текст которого приведён ${locText}, один из героев произносит фразу: «${phrase.quote}». С помощью поисковых средств операционной системы и текстового редактора или браузера выясните ${targetPrompt}.`;
+  if (hasAnswerLeak(statement, acceptedAnswers)) return null;
+
+  return {
+    targetChar: char,
+    statement,
+    chosenClueText: `фраза: «${phrase.quote}»`,
+    targetPrompt,
+    acceptedAnswers
+  };
+}
+
+function buildHookCandidate(candWork: Work, hook: Hook, introPrefix: string): {
+  targetChar: Character;
+  statement: string;
+  chosenClueText: string;
+  targetPrompt: string;
+  acceptedAnswers: string[];
+} | null {
+  const char = candWork.characters.find(c => c.id === hook.leadsTo);
+  if (!char) return null;
+
+  const nameCheck = isCharacterNameHook(hook.word, candWork);
+  const isName = hook.isName === true || nameCheck.isNameHook;
+
+  if (isName) {
+    const matchedField = nameCheck.matchedField || (char.surname && normalizeAnswer(char.surname) === normalizeAnswer(hook.word) ? 'surname' : 'name');
+    if (matchedField === 'surname') {
+      if (char.name && !char.name.includes(' ') && normalizeAnswer(char.name) !== normalizeAnswer(hook.word)) {
+        const acceptedAnswers = getAcceptedSingleWordAnswers(char, 'name');
+        const statement = `${introPrefix}, встречается слово «${hook.word}» — фамилия героя. С помощью поисковых средств операционной системы и текстового редактора или браузера выясните имя этого героя.`;
+        if (acceptedAnswers.length > 0 && !hasAnswerLeak(statement, acceptedAnswers)) {
+          return {
+            targetChar: char,
+            statement,
+            chosenClueText: `упоминание героя по фамилии «${hook.word}»`,
+            targetPrompt: 'имя этого героя',
+            acceptedAnswers
+          };
+        }
+      }
+    } else if (matchedField === 'name') {
+      if (char.surname && !char.surname.includes(' ') && normalizeAnswer(char.surname) !== normalizeAnswer(hook.word)) {
+        const acceptedAnswers = getAcceptedSingleWordAnswers(char, 'surname');
+        const statement = `${introPrefix}, встречается слово «${hook.word}» — имя героя. С помощью поисковых средств операционной системы и текстового редактора или браузера выясните его фамилию.`;
+        if (acceptedAnswers.length > 0 && !hasAnswerLeak(statement, acceptedAnswers)) {
+          return {
+            targetChar: char,
+            statement,
+            chosenClueText: `упоминание героя по имени «${hook.word}»`,
+            targetPrompt: 'его фамилию',
+            acceptedAnswers
+          };
+        }
+      }
+    }
+    return null;
+  }
+
+  if (!char.name && !char.surname) return null;
+
+  const objRef = getObjectReference(hook.word);
+  let targetPrompt = `имя или фамилию героя, связанного с ${objRef}`;
+  let targetField: 'name' | 'surname' | 'any' = 'any';
+  if (char.surname && !char.name) {
+    targetPrompt = `фамилию героя, связанного с ${objRef}`;
+    targetField = 'surname';
+  } else if (char.name && !char.surname) {
+    targetPrompt = `имя героя, связанного с ${objRef}`;
+    targetField = 'name';
+  }
+
+  const acceptedAnswers = getAcceptedSingleWordAnswers(char, targetField);
+  if (acceptedAnswers.length === 0) return null;
+
+  const statement = `${introPrefix}, встречается слово «${hook.word}». С помощью поисковых средств операционной системы и текстового редактора или браузера выясните ${targetPrompt}.`;
+  if (hasAnswerLeak(statement, acceptedAnswers)) return null;
+
+  return {
+    targetChar: char,
+    statement,
+    chosenClueText: `слово/упоминание "${hook.word}"`,
+    targetPrompt,
+    acceptedAnswers
+  };
+}
+
+export function buildL1HookCandidate(candWork: Work, hook: Hook, locText: string) {
+  const authorGenitive = getAuthorGenitive(candWork.author);
+  return buildHookCandidate(
+    candWork,
+    hook,
+    `В одном из произведений ${authorGenitive}, текст которого приведён ${locText}`
+  );
+}
+
+export function buildL2HookCandidate(candWork: Work, hook: Hook, rootDir: string) {
+  return buildHookCandidate(
+    candWork,
+    hook,
+    `В одном из произведений, тексты которых приведены в каталоге ${rootDir}`
+  );
+}
+
+export function buildL1RelationCandidate(candWork: Work, rel: Relation, locText: string): {
+  targetChar: Character;
+  statement: string;
+  chosenClueText: string;
+  targetPrompt: string;
+  acceptedAnswers: string[];
+} | null {
+  if (!isShortRelationKind(rel.kind)) return null;
+  const char = candWork.characters.find(c => c.id === rel.fromId);
+  if (!char || (!char.name && !char.surname)) return null;
+
+  const authorGenitive = getAuthorGenitive(candWork.author);
+  const { prompt: basePrompt, field: targetField } = getTargetPromptAndField(char);
+  const shortPrompt = stripHeroFromPrompt(basePrompt);
+  const targetPrompt = `${shortPrompt} другого героя`;
+  const acceptedAnswers = getAcceptedSingleWordAnswers(char, targetField);
+  if (acceptedAnswers.length === 0) return null;
+
+  const statement = `В одном из произведений ${authorGenitive}, текст которого приведён ${locText}, упоминается связь с героем «${rel.targetName}»: другой герой — ${rel.kind}. С помощью поисковых средств операционной системы и текстового редактора или браузера выясните ${shortPrompt} другого героя.`;
+  if (hasAnswerLeak(statement, acceptedAnswers)) return null;
+
+  return {
+    targetChar: char,
+    statement,
+    chosenClueText: `связь: другой герой — ${rel.kind} («${rel.targetName}»)`,
+    targetPrompt,
+    acceptedAnswers
+  };
+}
+
+export function countValidQuestionsForWork(candWork: Work): {
+  l1: number;
+  l2: number;
+  l2AboutPhrases: number;
+  l2Hooks: number;
+  l2Relations: number;
+  l3: number;
+} {
+  const locText = `в каталоге DEMO-11`;
+  let l1 = 0;
+  for (const p of candWork.phrases) {
+    if (buildL1PhraseCandidate(candWork, p, locText)) l1++;
+  }
+  for (const h of candWork.hooks) {
+    if (buildL1HookCandidate(candWork, h, locText)) l1++;
+  }
+  for (const r of candWork.relations) {
+    if (buildL1RelationCandidate(candWork, r, locText)) l1++;
+  }
+
+  let l2AboutPhrases = 0;
+  let l2Hooks = 0;
+  let l2Relations = 0;
+  for (const p of candWork.phrases) {
+    if (p.aboutId && getAboutIdQuestionData(candWork, p, 'DEMO-11')) l2AboutPhrases++;
+  }
+  for (const h of candWork.hooks) {
+    if (buildL2HookCandidate(candWork, h, 'DEMO-11')) l2Hooks++;
+  }
+  for (const r of candWork.relations) {
+    if (getRelationQuestionData(candWork, r, 'DEMO-11')) l2Relations++;
+  }
+  const l2 = l2AboutPhrases + l2Hooks + l2Relations;
+
+  let l3 = 0;
+  for (const s of candWork.situations || []) {
+    if (getSituationQuestionData(candWork, s, 'DEMO-11')) l3++;
+  }
+  for (const p of candWork.phrases) {
+    if (getLongPhraseQuestionData(candWork, p, 'DEMO-11')) l3++;
+  }
+
+  return { l1, l2, l2AboutPhrases, l2Hooks, l2Relations, l3 };
 }
 
 export function generateTask11Data(difficulty: Difficulty = 1, rng?: RNG): Task11Data {
@@ -762,7 +1096,6 @@ export function generateTask11Data(difficulty: Difficulty = 1, rng?: RNG): Task1
     // L1: Direct literal clues, asking about the figurehead.
     // Two subtypes: A (names subdir) and B (names only rootDir).
     for (const candWork of candidateWorks) {
-      const authorGenitive = getAuthorGenitive(candWork.author);
       const locText = activeSubtype === 'A'
         ? `в подкаталоге ${candWork.subdir} каталога ${rootDir}`
         : `в каталоге ${rootDir}`;
@@ -777,22 +1110,15 @@ export function generateTask11Data(difficulty: Difficulty = 1, rng?: RNG): Task1
       for (const qType of availableTypes) {
         if (qType === 'phrase') {
           for (const phrase of candWork.phrases) {
-            const char = candWork.characters.find(c => c.id === phrase.speakerId);
-            if (char && char.acts !== false && (char.name || char.surname)) {
-              const answerWords = [char.name, char.surname].filter((w): w is string => !!w);
-              if (answerWords.some(w => w.length >= 3 && phrase.quote.toLowerCase().includes(w.toLowerCase()))) continue;
-
+            const built = buildL1PhraseCandidate(candWork, phrase, locText);
+            if (built) {
               targetWork = candWork;
               questionType = 'phrase';
-              targetChar = char;
-              chosenClueText = `фраза: «${phrase.quote}»`;
-
-              const { prompt: targetPrompt, field: targetField } = getTargetPromptAndField(char);
-              chosenTargetText = targetPrompt;
-
-              statement = `В одном из произведений ${authorGenitive}, текст которого приведён ${locText}, один из героев произносит фразу: «${phrase.quote}». С помощью поисковых средств операционной системы и текстового редактора или браузера выясните ${targetPrompt}.`;
-
-              acceptedAnswers = getAcceptedSingleWordAnswers(char, targetField);
+              targetChar = built.targetChar;
+              chosenClueText = built.chosenClueText;
+              chosenTargetText = built.targetPrompt;
+              statement = built.statement;
+              acceptedAnswers = built.acceptedAnswers;
               foundValid = true;
               break;
             }
@@ -801,90 +1127,32 @@ export function generateTask11Data(difficulty: Difficulty = 1, rng?: RNG): Task1
 
         } else if (qType === 'hook_detail') {
           for (const hook of candWork.hooks) {
-            const char = candWork.characters.find(c => c.id === hook.leadsTo);
-            if (!char) continue;
-
-            const nameCheck = isCharacterNameHook(hook.word, candWork);
-            const isName = hook.isName === true || nameCheck.isNameHook;
-
-            if (isName) {
-              const matchedField = nameCheck.matchedField || (char.surname && normalizeAnswer(char.surname) === normalizeAnswer(hook.word) ? 'surname' : 'name');
-
-              if (matchedField === 'surname') {
-                if (char.name && !char.name.includes(' ') && normalizeAnswer(char.name) !== normalizeAnswer(hook.word)) {
-                  targetWork = candWork;
-                  questionType = 'hook_detail';
-                  targetChar = char;
-                  chosenClueText = `упоминание героя по фамилии «${hook.word}»`;
-                  chosenTargetText = 'имя этого героя';
-                  statement = `В одном из произведений ${authorGenitive}, текст которого приведён ${locText}, встречается слово «${hook.word}» — фамилия героя. С помощью поисковых средств операционной системы и текстового редактора или браузера выясните имя этого героя.`;
-                  acceptedAnswers = getAcceptedSingleWordAnswers(char, 'name');
-                  foundValid = true;
-                  break;
-                }
-              } else if (matchedField === 'name') {
-                if (char.surname && !char.surname.includes(' ') && normalizeAnswer(char.surname) !== normalizeAnswer(hook.word)) {
-                  targetWork = candWork;
-                  questionType = 'hook_detail';
-                  targetChar = char;
-                  chosenClueText = `упоминание героя по имени «${hook.word}»`;
-                  chosenTargetText = 'его фамилию';
-                  statement = `В одном из произведений ${authorGenitive}, текст которого приведён ${locText}, встречается слово «${hook.word}» — имя героя. С помощью поисковых средств операционной системы и текстового редактора или браузера выясните его фамилию.`;
-                  acceptedAnswers = getAcceptedSingleWordAnswers(char, 'surname');
-                  foundValid = true;
-                  break;
-                }
-              }
-            } else {
-              if (char.name || char.surname) {
-                const answerWords = [char.name, char.surname].filter((w): w is string => !!w);
-                if (answerWords.some(w => w.length >= 3 && hook.word.toLowerCase().includes(w.toLowerCase()))) continue;
-
-                targetWork = candWork;
-                questionType = 'hook_detail';
-                targetChar = char;
-                chosenClueText = `слово/упоминание "${hook.word}"`;
-
-                const objRef = getObjectReference(hook.word);
-                let targetPrompt = `имя или фамилию героя, связанного с ${objRef}`;
-                let targetField: 'name' | 'surname' | 'any' = 'any';
-                if (char.surname && !char.name) {
-                  targetPrompt = `фамилию героя, связанного с ${objRef}`;
-                  targetField = 'surname';
-                } else if (char.name && !char.surname) {
-                  targetPrompt = `имя героя, связанного с ${objRef}`;
-                  targetField = 'name';
-                }
-                chosenTargetText = targetPrompt;
-
-                statement = `В одном из произведений ${authorGenitive}, текст которого приведён ${locText}, встречается слово «${hook.word}». С помощью поисковых средств операционной системы и текстового редактора или браузера выясните ${targetPrompt}.`;
-                acceptedAnswers = getAcceptedSingleWordAnswers(char, targetField);
-                foundValid = true;
-                break;
-              }
+            const built = buildL1HookCandidate(candWork, hook, locText);
+            if (built) {
+              targetWork = candWork;
+              questionType = 'hook_detail';
+              targetChar = built.targetChar;
+              chosenClueText = built.chosenClueText;
+              chosenTargetText = built.targetPrompt;
+              statement = built.statement;
+              acceptedAnswers = built.acceptedAnswers;
+              foundValid = true;
+              break;
             }
           }
           if (foundValid) break;
 
         } else if (qType === 'relation') {
           for (const rel of candWork.relations) {
-            const char = candWork.characters.find(c => c.id === rel.fromId);
-            if (char && (char.name || char.surname)) {
-              const answerWords = [char.name, char.surname].filter((w): w is string => !!w);
-              const clueLower = `${rel.kind} ${rel.targetName}`.toLowerCase();
-              if (answerWords.some(w => w.length >= 3 && clueLower.includes(w.toLowerCase()))) continue;
-
+            const built = buildL1RelationCandidate(candWork, rel, locText);
+            if (built) {
               targetWork = candWork;
               questionType = 'relation';
-              targetChar = char;
-              chosenClueText = `связь: ${rel.kind} — ${rel.targetName}`;
-
-              const { prompt: targetPrompt, field: targetField } = getTargetPromptAndField(char);
-              chosenTargetText = targetPrompt;
-
-              statement = `В одном из произведений ${authorGenitive}, текст которого приведён ${locText}, упоминается персонаж, чья связь с другим героем описана так: ${rel.kind} — ${rel.targetName}. С помощью поисковых средств операционной системы и текстового редактора или браузера выясните ${targetPrompt}.`;
-              const baseAnswers = getAcceptedSingleWordAnswers(char, targetField);
-              acceptedAnswers = mergeRelationAcceptedAnswers(baseAnswers, rel);
+              targetChar = built.targetChar;
+              chosenClueText = built.chosenClueText;
+              chosenTargetText = built.targetPrompt;
+              statement = built.statement;
+              acceptedAnswers = built.acceptedAnswers;
               foundValid = true;
               break;
             }
@@ -897,51 +1165,79 @@ export function generateTask11Data(difficulty: Difficulty = 1, rng?: RNG): Task1
 
   } else if (level === 2) {
     // L2: Literal clue, subdirectory is NEVER named.
-    // Asks about a related character (via aboutId for phrase, or relations for relation).
+    // Asks about a related character (via aboutId for phrase, hook_detail, or relations for relation).
     for (const candWork of candidateWorks) {
-      const availableTypesList: ('phrase' | 'relation')[] = ['phrase', 'relation'];
+      const availableTypesList: ('phrase' | 'hook_detail' | 'relation')[] = ['phrase', 'hook_detail', 'relation'];
       const availableTypes = rng ? rng.shuffle(availableTypesList) : ([...availableTypesList].sort(() => Math.random() - 0.5) as any);
 
       for (const qType of availableTypes) {
         if (qType === 'phrase') {
           const phrasesWithAbout = candWork.phrases.filter(p => !!p.aboutId);
-          if (phrasesWithAbout.length === 0) continue; // If no aboutId, do not issue phrase on L2
+          if (phrasesWithAbout.length === 0) continue;
 
-          const phrase = rng
-            ? pickStable(phrasesWithAbout, seed, `task11:L2phrase:${candWork.id}`, p => p.quote)
-            : phrasesWithAbout[0];
+          const orderedPhrases = rng
+            ? shuffleStable(phrasesWithAbout, seed, `task11:L2phrase:${candWork.id}`, p => p.quote)
+            : phrasesWithAbout;
 
-          const data = getAboutIdQuestionData(candWork, phrase, rootDir);
-          if (data) {
-            targetWork = candWork;
-            questionType = 'phrase';
-            targetChar = data.targetChar;
-            statement = data.statement;
-            chosenClueText = data.chosenClueText;
-            chosenTargetText = data.targetPrompt;
-            acceptedAnswers = data.acceptedAnswers;
-            foundValid = true;
-            break;
+          for (const phrase of orderedPhrases) {
+            const data = getAboutIdQuestionData(candWork, phrase, rootDir);
+            if (data) {
+              targetWork = candWork;
+              questionType = 'phrase';
+              targetChar = data.targetChar;
+              statement = data.statement;
+              chosenClueText = data.chosenClueText;
+              chosenTargetText = data.targetPrompt;
+              acceptedAnswers = data.acceptedAnswers;
+              foundValid = true;
+              break;
+            }
           }
+          if (foundValid) break;
+        } else if (qType === 'hook_detail') {
+          if (candWork.hooks.length === 0) continue;
+
+          const orderedHooks = rng
+            ? shuffleStable(candWork.hooks, seed, `task11:L2hook:${candWork.id}`, h => `${h.leadsTo}-${h.word}`)
+            : candWork.hooks;
+
+          for (const hook of orderedHooks) {
+            const built = buildL2HookCandidate(candWork, hook, rootDir);
+            if (built) {
+              targetWork = candWork;
+              questionType = 'hook_detail';
+              targetChar = built.targetChar;
+              statement = built.statement;
+              chosenClueText = built.chosenClueText;
+              chosenTargetText = built.targetPrompt;
+              acceptedAnswers = built.acceptedAnswers;
+              foundValid = true;
+              break;
+            }
+          }
+          if (foundValid) break;
         } else if (qType === 'relation') {
-          if (candWork.relations.length === 0) continue; // If no relation, do not issue relation on L2
+          if (candWork.relations.length === 0) continue;
 
-          const rel = rng
-            ? pickStable(candWork.relations, seed, `task11:L2rel:${candWork.id}`, r => `${r.fromId}-${r.targetName}`)
-            : candWork.relations[0];
+          const orderedRels = rng
+            ? shuffleStable(candWork.relations, seed, `task11:L2rel:${candWork.id}`, r => `${r.fromId}-${r.targetName}`)
+            : candWork.relations;
 
-          const data = getRelationQuestionData(candWork, rel, rootDir);
-          if (data) {
-            targetWork = candWork;
-            questionType = 'relation';
-            targetChar = data.targetChar;
-            statement = data.statement;
-            chosenClueText = data.chosenClueText;
-            chosenTargetText = data.targetPrompt;
-            acceptedAnswers = data.acceptedAnswers;
-            foundValid = true;
-            break;
+          for (const rel of orderedRels) {
+            const data = getRelationQuestionData(candWork, rel, rootDir);
+            if (data) {
+              targetWork = candWork;
+              questionType = 'relation';
+              targetChar = data.targetChar;
+              statement = data.statement;
+              chosenClueText = data.chosenClueText;
+              chosenTargetText = data.targetPrompt;
+              acceptedAnswers = data.acceptedAnswers;
+              foundValid = true;
+              break;
+            }
           }
+          if (foundValid) break;
         }
       }
       if (foundValid) break;
@@ -959,111 +1255,111 @@ export function generateTask11Data(difficulty: Difficulty = 1, rng?: RNG): Task1
       if (sub === 'A') {
         for (const candWork of worksToTry) {
           if (!candWork.situations || candWork.situations.length === 0) continue;
-          const sit = rng
-            ? pickStable(candWork.situations, seed, `task11:L3sit:${candWork.id}`, s => s.id)
-            : candWork.situations[0];
-          const data = getSituationQuestionData(candWork, sit, rootDir);
-          if (data) {
-            targetWork = candWork;
-            questionType = 'situation';
-            targetChar = data.targetChar;
-            statement = data.statement;
-            chosenClueText = data.chosenClueText;
-            chosenTargetText = data.targetPrompt;
-            acceptedAnswers = data.acceptedAnswers;
-            foundValid = true;
-            break;
+          const orderedSits = rng
+            ? shuffleStable(candWork.situations, seed, `task11:L3sit:${candWork.id}`, s => s.id)
+            : candWork.situations;
+          for (const sit of orderedSits) {
+            const data = getSituationQuestionData(candWork, sit, rootDir);
+            if (data) {
+              targetWork = candWork;
+              questionType = 'situation';
+              targetChar = data.targetChar;
+              statement = data.statement;
+              chosenClueText = data.chosenClueText;
+              chosenTargetText = data.targetPrompt;
+              acceptedAnswers = data.acceptedAnswers;
+              foundValid = true;
+              break;
+            }
           }
+          if (foundValid) break;
         }
       } else {
         for (const candWork of worksToTry) {
           const longPhrases = candWork.phrases.filter(p => p.quote.length >= 60);
           if (longPhrases.length === 0) continue;
-          const phrase = rng
-            ? pickStable(longPhrases, seed, `task11:L3longPhrase:${candWork.id}`, p => p.quote)
-            : longPhrases[0];
-          const data = getLongPhraseQuestionData(candWork, phrase, rootDir);
-          if (data) {
-            targetWork = candWork;
-            questionType = 'phrase';
-            targetChar = data.targetChar;
-            statement = data.statement;
-            chosenClueText = data.chosenClueText;
-            chosenTargetText = data.targetPrompt;
-            acceptedAnswers = data.acceptedAnswers;
-            foundValid = true;
-            break;
+          const orderedPhrases = rng
+            ? shuffleStable(longPhrases, seed, `task11:L3longPhrase:${candWork.id}`, p => p.quote)
+            : longPhrases;
+          for (const phrase of orderedPhrases) {
+            const data = getLongPhraseQuestionData(candWork, phrase, rootDir);
+            if (data) {
+              targetWork = candWork;
+              questionType = 'phrase';
+              targetChar = data.targetChar;
+              statement = data.statement;
+              chosenClueText = data.chosenClueText;
+              chosenTargetText = data.targetPrompt;
+              acceptedAnswers = data.acceptedAnswers;
+              foundValid = true;
+              break;
+            }
           }
+          if (foundValid) break;
         }
       }
       if (foundValid) break;
     }
   }
 
-  // Fallback if no specific condition matched
-  if (!targetChar) {
-    targetWork = candidateWorks[0];
+  // Fallback across all remaining valid non-leaking candidates in candidateWorks (never emit a leaky question)
+  if (!foundValid || !targetChar) {
     if (level === 1) {
-      let resolved = false;
       for (const w of candidateWorks) {
-        const phrase = w.phrases.find((p) => {
-          const c = w.characters.find((ch) => ch.id === p.speakerId);
-          if (!c || (!c.name && !c.surname)) return false;
-          const answerWords = [c.name, c.surname].filter((word): word is string => !!word);
-          return !answerWords.some((word) => word.length >= 3 && p.quote.toLowerCase().includes(word.toLowerCase()));
-        }) || w.phrases.find((p) => {
-          const c = w.characters.find((ch) => ch.id === p.speakerId);
-          return Boolean(c && (c.name || c.surname));
-        });
-
-        if (phrase) {
-          const char = w.characters.find((c) => c.id === phrase.speakerId)!;
-          targetWork = w;
-          questionType = 'phrase';
-          targetChar = char;
-          chosenClueText = `фраза: «${phrase.quote}»`;
-          const { prompt: targetPrompt, field: targetField } = getTargetPromptAndField(char);
-          chosenTargetText = targetPrompt;
-          const authorGenitive = getAuthorGenitive(w.author);
-          const locationText = activeSubtype === 'A'
-            ? `в подкаталоге ${w.subdir} каталога ${rootDir}`
-            : `в каталоге ${rootDir}`;
-          statement = `В одном из произведений ${authorGenitive}, текст которого приведён ${locationText}, один из героев произносит фразу: «${phrase.quote}». С помощью поисковых средств операционной системы и текстового редактора или браузера выясните ${targetPrompt}.`;
-          acceptedAnswers = getAcceptedSingleWordAnswers(char, targetField);
-          resolved = true;
-          break;
-        }
-      }
-      if (!resolved) {
-        targetChar = targetWork.characters.find((c) => c.name || c.surname) || targetWork.characters[0];
-        questionType = 'phrase';
-        const authorGenitive = getAuthorGenitive(targetWork.author);
-        const locationText = activeSubtype === 'A'
-          ? `в подкаталоге ${targetWork.subdir} каталога ${rootDir}`
+        const locText = activeSubtype === 'A'
+          ? `в подкаталоге ${w.subdir} каталога ${rootDir}`
           : `в каталоге ${rootDir}`;
-        const fallbackPhrase = targetWork.phrases[0];
-        if (fallbackPhrase && targetChar) {
-          const { prompt: targetPrompt, field: targetField } = getTargetPromptAndField(targetChar);
-          chosenClueText = `фраза: «${fallbackPhrase.quote}»`;
-          chosenTargetText = targetPrompt;
-          statement = `В одном из произведений ${authorGenitive}, текст которого приведён ${locationText}, один из героев произносит фразу: «${fallbackPhrase.quote}». С помощью поисковых средств операционной системы и текстового редактора или браузера выясните ${targetPrompt}.`;
-          acceptedAnswers = getAcceptedSingleWordAnswers(targetChar, targetField);
-        } else {
-          const { prompt: targetPrompt, field: targetField } = targetChar
-            ? getTargetPromptAndField(targetChar)
-            : { prompt: 'имя или фамилию этого героя', field: 'any' as const };
-          chosenClueText = '';
-          chosenTargetText = targetPrompt;
-          statement = `В одном из произведений ${authorGenitive}, текст которого приведён ${locationText}, действует один из героев. С помощью поисковых средств операционной системы и текстового редактора или браузера выясните ${targetPrompt}.`;
-          acceptedAnswers = targetChar ? getAcceptedSingleWordAnswers(targetChar, targetField) : [];
+        for (const phrase of w.phrases) {
+          const built = buildL1PhraseCandidate(w, phrase, locText);
+          if (built) {
+            targetWork = w;
+            questionType = 'phrase';
+            targetChar = built.targetChar;
+            chosenClueText = built.chosenClueText;
+            chosenTargetText = built.targetPrompt;
+            statement = built.statement;
+            acceptedAnswers = built.acceptedAnswers;
+            foundValid = true;
+            break;
+          }
         }
+        if (foundValid) break;
+        for (const hook of w.hooks) {
+          const built = buildL1HookCandidate(w, hook, locText);
+          if (built) {
+            targetWork = w;
+            questionType = 'hook_detail';
+            targetChar = built.targetChar;
+            chosenClueText = built.chosenClueText;
+            chosenTargetText = built.targetPrompt;
+            statement = built.statement;
+            acceptedAnswers = built.acceptedAnswers;
+            foundValid = true;
+            break;
+          }
+        }
+        if (foundValid) break;
+        for (const rel of w.relations) {
+          const built = buildL1RelationCandidate(w, rel, locText);
+          if (built) {
+            targetWork = w;
+            questionType = 'relation';
+            targetChar = built.targetChar;
+            chosenClueText = built.chosenClueText;
+            chosenTargetText = built.targetPrompt;
+            statement = built.statement;
+            acceptedAnswers = built.acceptedAnswers;
+            foundValid = true;
+            break;
+          }
+        }
+        if (foundValid) break;
       }
     } else if (level === 2) {
-      let resolved = false;
       for (const w of candidateWorks) {
-        const phraseWithAbout = w.phrases.find(p => !!p.aboutId);
-        if (phraseWithAbout) {
-          const data = getAboutIdQuestionData(w, phraseWithAbout, rootDir);
+        for (const phrase of w.phrases) {
+          if (!phrase.aboutId) continue;
+          const data = getAboutIdQuestionData(w, phrase, rootDir);
           if (data) {
             targetWork = w;
             targetChar = data.targetChar;
@@ -1072,12 +1368,28 @@ export function generateTask11Data(difficulty: Difficulty = 1, rng?: RNG): Task1
             chosenClueText = data.chosenClueText;
             chosenTargetText = data.targetPrompt;
             acceptedAnswers = data.acceptedAnswers;
-            resolved = true;
+            foundValid = true;
             break;
           }
         }
-        if (w.relations.length > 0) {
-          const data = getRelationQuestionData(w, w.relations[0], rootDir);
+        if (foundValid) break;
+        for (const hook of w.hooks) {
+          const built = buildL2HookCandidate(w, hook, rootDir);
+          if (built) {
+            targetWork = w;
+            targetChar = built.targetChar;
+            questionType = 'hook_detail';
+            statement = built.statement;
+            chosenClueText = built.chosenClueText;
+            chosenTargetText = built.targetPrompt;
+            acceptedAnswers = built.acceptedAnswers;
+            foundValid = true;
+            break;
+          }
+        }
+        if (foundValid) break;
+        for (const rel of w.relations) {
+          const data = getRelationQuestionData(w, rel, rootDir);
           if (data) {
             targetWork = w;
             targetChar = data.targetChar;
@@ -1086,22 +1398,15 @@ export function generateTask11Data(difficulty: Difficulty = 1, rng?: RNG): Task1
             chosenClueText = data.chosenClueText;
             chosenTargetText = data.targetPrompt;
             acceptedAnswers = data.acceptedAnswers;
-            resolved = true;
+            foundValid = true;
             break;
           }
         }
-      }
-      if (!resolved) {
-        targetChar = targetWork.characters[0];
-        questionType = 'relation';
-        statement = `В одном из произведений, тексты которых приведены в каталоге ${rootDir}, упоминается персонаж ${targetChar.surname || targetChar.name}. С помощью поисковых средств операционной системы и текстового редактора или браузера выясните его фамилию.`;
-        acceptedAnswers = getAcceptedSingleWordAnswers(targetChar, 'surname');
+        if (foundValid) break;
       }
     } else {
-      let resolved = false;
       for (const w of candidateWorks) {
-        if (w.situations && w.situations.length > 0) {
-          const sit = w.situations[0];
+        for (const sit of w.situations || []) {
           const data = getSituationQuestionData(w, sit, rootDir);
           if (data) {
             targetWork = w;
@@ -1111,25 +1416,36 @@ export function generateTask11Data(difficulty: Difficulty = 1, rng?: RNG): Task1
             chosenClueText = data.chosenClueText;
             chosenTargetText = data.targetPrompt;
             acceptedAnswers = data.acceptedAnswers;
-            resolved = true;
+            foundValid = true;
             break;
           }
         }
-      }
-      if (!resolved) {
-        targetChar = targetWork.characters[0];
-        questionType = 'situation';
-        statement = `В одном из произведений, тексты которых приведены в каталоге ${rootDir}, описана ключевая ситуация сюжета. Выберите подходящее для поиска слово и выясните фамилию главного героя.`;
-        acceptedAnswers = getAcceptedSingleWordAnswers(targetChar, 'surname');
+        if (foundValid) break;
+        for (const phrase of w.phrases) {
+          if (phrase.quote.length < 60) continue;
+          const data = getLongPhraseQuestionData(w, phrase, rootDir);
+          if (data) {
+            targetWork = w;
+            targetChar = data.targetChar;
+            questionType = 'phrase';
+            statement = data.statement;
+            chosenClueText = data.chosenClueText;
+            chosenTargetText = data.targetPrompt;
+            acceptedAnswers = data.acceptedAnswers;
+            foundValid = true;
+            break;
+          }
+        }
+        if (foundValid) break;
       }
     }
   }
 
-  const resolvedChar: Character = targetChar || targetWork.characters[0] || {
-    id: 'default_char',
-    surname: 'Герой',
-    role: 'герой'
-  };
+  if (!foundValid || !targetChar || acceptedAnswers.length === 0 || hasAnswerLeak(statement, acceptedAnswers)) {
+    throw new Error(`Task 11 L${level}: не найдено ни одного пригодного вопроса без утечки ответа (работы: ${candidateWorks.map(w => w.id).join(', ')})`);
+  }
+
+  const resolvedChar: Character = targetChar;
 
   return {
     level,
