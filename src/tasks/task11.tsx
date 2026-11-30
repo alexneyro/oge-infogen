@@ -355,7 +355,7 @@ export async function downloadTask11Zip(rootDir: string, level: Difficulty, defa
 import { normalizeAnswer } from '../utils/normalize';
 export { normalizeAnswer };
 
-function getAuthorGenitive(authorName: string): string {
+export function getAuthorGenitive(authorName: string): string {
   const trimmed = authorName.trim();
   // Мужские фамилии на -ов/-ев/-ин/-ын (Чехов -> Чехова, Бунин -> Бунина, Саймак -> Саймака)
   if (/(ов|ев|ёв|ин|ын)$/i.test(trimmed)) return `${trimmed}а`;
@@ -767,11 +767,10 @@ export function generateTask11Data(difficulty: Difficulty = 1, rng?: RNG): Task1
         ? `в подкаталоге ${candWork.subdir} каталога ${rootDir}`
         : `в каталоге ${rootDir}`;
 
-      const availableTypesList: ('phrase' | 'hook_detail' | 'relation' | 'role_action')[] = [
+      const availableTypesList: ('phrase' | 'hook_detail' | 'relation')[] = [
         'phrase',
         'hook_detail',
         'relation',
-        'role_action'
       ];
       const availableTypes = rng ? rng.shuffle(availableTypesList) : ([...availableTypesList].sort(() => Math.random() - 0.5) as any);
 
@@ -818,7 +817,7 @@ export function generateTask11Data(difficulty: Difficulty = 1, rng?: RNG): Task1
                   targetChar = char;
                   chosenClueText = `упоминание героя по фамилии «${hook.word}»`;
                   chosenTargetText = 'имя этого героя';
-                  statement = `В одном из произведений ${authorGenitive}, текст которого приведён ${locText}, упоминается герой по фамилии ${hook.word}. С помощью поисковых средств операционной системы и текстового редактора или браузера выясните имя этого героя.`;
+                  statement = `В одном из произведений ${authorGenitive}, текст которого приведён ${locText}, встречается слово «${hook.word}» — фамилия героя. С помощью поисковых средств операционной системы и текстового редактора или браузера выясните имя этого героя.`;
                   acceptedAnswers = getAcceptedSingleWordAnswers(char, 'name');
                   foundValid = true;
                   break;
@@ -830,7 +829,7 @@ export function generateTask11Data(difficulty: Difficulty = 1, rng?: RNG): Task1
                   targetChar = char;
                   chosenClueText = `упоминание героя по имени «${hook.word}»`;
                   chosenTargetText = 'его фамилию';
-                  statement = `В одном из произведений ${authorGenitive}, текст которого приведён ${locText}, упоминается герой по имени ${hook.word}. С помощью поисковых средств операционной системы и текстового редактора или браузера выясните его фамилию.`;
+                  statement = `В одном из произведений ${authorGenitive}, текст которого приведён ${locText}, встречается слово «${hook.word}» — имя героя. С помощью поисковых средств операционной системы и текстового редактора или браузера выясните его фамилию.`;
                   acceptedAnswers = getAcceptedSingleWordAnswers(char, 'surname');
                   foundValid = true;
                   break;
@@ -858,7 +857,7 @@ export function generateTask11Data(difficulty: Difficulty = 1, rng?: RNG): Task1
                 }
                 chosenTargetText = targetPrompt;
 
-                statement = `В одном из произведений ${authorGenitive}, текст которого приведён ${locText}, упоминается ${hook.word}. С помощью поисковых средств операционной системы и текстового редактора или браузера выясните ${targetPrompt}.`;
+                statement = `В одном из произведений ${authorGenitive}, текст которого приведён ${locText}, встречается слово «${hook.word}». С помощью поисковых средств операционной системы и текстового редактора или браузера выясните ${targetPrompt}.`;
                 acceptedAnswers = getAcceptedSingleWordAnswers(char, targetField);
                 foundValid = true;
                 break;
@@ -891,39 +890,6 @@ export function generateTask11Data(difficulty: Difficulty = 1, rng?: RNG): Task1
             }
           }
           if (foundValid) break;
-
-        } else if (qType === 'role_action') {
-          const validActionChars = candWork.characters.filter(c => {
-            if (c.acts === false) return false;
-            if (!c.role || !c.action) return false;
-            if (!c.name && !c.surname) return false;
-
-            const answerWords = [c.name, c.surname].filter((w): w is string => !!w);
-            const clueLower = `${c.role} ${c.action}`.toLowerCase();
-            if (answerWords.some(w => w.length >= 3 && clueLower.includes(w.toLowerCase()))) {
-              return false;
-            }
-            return true;
-          });
-
-          if (validActionChars.length > 0) {
-            const char = rng
-              ? pickStable(validActionChars, seed, `task11:actionChar:${candWork.id}`, c => c.id)
-              : validActionChars[Math.floor(Math.random() * validActionChars.length)];
-            targetWork = candWork;
-            questionType = 'role_action';
-            targetChar = char;
-
-            const { prompt: targetPrompt, field: targetField } = getTargetPromptAndField(char);
-            const roleCap = char.role.charAt(0).toUpperCase() + char.role.slice(1);
-            chosenClueText = `${roleCap} ${char.action}`;
-            chosenTargetText = targetPrompt;
-
-            statement = `В одном из произведений ${authorGenitive}, текст которого приведён ${locText}, ${roleCap} ${char.action}. С помощью поисковых средств операционной системы и текстового редактора или браузера выясните ${targetPrompt}.`;
-            acceptedAnswers = getAcceptedSingleWordAnswers(char, targetField);
-            foundValid = true;
-            break;
-          }
         }
       }
       if (foundValid) break;
@@ -1038,18 +1004,60 @@ export function generateTask11Data(difficulty: Difficulty = 1, rng?: RNG): Task1
   if (!targetChar) {
     targetWork = candidateWorks[0];
     if (level === 1) {
-      targetChar = targetWork.characters[0] || { id: 'ochumelov', surname: 'Очумелов', role: 'полицейский надзиратель', action: 'проводит разбирательство из-за укушенного пальца', acts: true };
-      const authorGenitive = getAuthorGenitive(targetWork.author);
-      questionType = 'role_action';
-      const roleCap = targetChar.role.charAt(0).toUpperCase() + targetChar.role.slice(1);
-      const actionText = targetChar.action || 'проводит разбирательство из-за укушенного пальца';
-      chosenClueText = `${roleCap} ${actionText}`;
-      chosenTargetText = 'его фамилию';
-      const locationText = activeSubtype === 'A'
-        ? `в подкаталоге ${targetWork.subdir} каталога ${rootDir}`
-        : `в каталоге ${rootDir}`;
-      statement = `В одном из произведений ${authorGenitive}, текст которого приведён ${locationText}, ${roleCap} ${actionText}. С помощью поисковых средств операционной системы и текстового редактора или браузера выясните его фамилию.`;
-      acceptedAnswers = getAcceptedSingleWordAnswers(targetChar, 'surname');
+      let resolved = false;
+      for (const w of candidateWorks) {
+        const phrase = w.phrases.find((p) => {
+          const c = w.characters.find((ch) => ch.id === p.speakerId);
+          if (!c || (!c.name && !c.surname)) return false;
+          const answerWords = [c.name, c.surname].filter((word): word is string => !!word);
+          return !answerWords.some((word) => word.length >= 3 && p.quote.toLowerCase().includes(word.toLowerCase()));
+        }) || w.phrases.find((p) => {
+          const c = w.characters.find((ch) => ch.id === p.speakerId);
+          return Boolean(c && (c.name || c.surname));
+        });
+
+        if (phrase) {
+          const char = w.characters.find((c) => c.id === phrase.speakerId)!;
+          targetWork = w;
+          questionType = 'phrase';
+          targetChar = char;
+          chosenClueText = `фраза: «${phrase.quote}»`;
+          const { prompt: targetPrompt, field: targetField } = getTargetPromptAndField(char);
+          chosenTargetText = targetPrompt;
+          const authorGenitive = getAuthorGenitive(w.author);
+          const locationText = activeSubtype === 'A'
+            ? `в подкаталоге ${w.subdir} каталога ${rootDir}`
+            : `в каталоге ${rootDir}`;
+          statement = `В одном из произведений ${authorGenitive}, текст которого приведён ${locationText}, один из героев произносит фразу: «${phrase.quote}». С помощью поисковых средств операционной системы и текстового редактора или браузера выясните ${targetPrompt}.`;
+          acceptedAnswers = getAcceptedSingleWordAnswers(char, targetField);
+          resolved = true;
+          break;
+        }
+      }
+      if (!resolved) {
+        targetChar = targetWork.characters.find((c) => c.name || c.surname) || targetWork.characters[0];
+        questionType = 'phrase';
+        const authorGenitive = getAuthorGenitive(targetWork.author);
+        const locationText = activeSubtype === 'A'
+          ? `в подкаталоге ${targetWork.subdir} каталога ${rootDir}`
+          : `в каталоге ${rootDir}`;
+        const fallbackPhrase = targetWork.phrases[0];
+        if (fallbackPhrase && targetChar) {
+          const { prompt: targetPrompt, field: targetField } = getTargetPromptAndField(targetChar);
+          chosenClueText = `фраза: «${fallbackPhrase.quote}»`;
+          chosenTargetText = targetPrompt;
+          statement = `В одном из произведений ${authorGenitive}, текст которого приведён ${locationText}, один из героев произносит фразу: «${fallbackPhrase.quote}». С помощью поисковых средств операционной системы и текстового редактора или браузера выясните ${targetPrompt}.`;
+          acceptedAnswers = getAcceptedSingleWordAnswers(targetChar, targetField);
+        } else {
+          const { prompt: targetPrompt, field: targetField } = targetChar
+            ? getTargetPromptAndField(targetChar)
+            : { prompt: 'имя или фамилию этого героя', field: 'any' as const };
+          chosenClueText = '';
+          chosenTargetText = targetPrompt;
+          statement = `В одном из произведений ${authorGenitive}, текст которого приведён ${locationText}, действует один из героев. С помощью поисковых средств операционной системы и текстового редактора или браузера выясните ${targetPrompt}.`;
+          acceptedAnswers = targetChar ? getAcceptedSingleWordAnswers(targetChar, targetField) : [];
+        }
+      }
     } else if (level === 2) {
       let resolved = false;
       for (const w of candidateWorks) {
