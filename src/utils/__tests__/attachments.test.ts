@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import JSZip from 'jszip';
 import * as XLSX from 'xlsx';
 import { attachmentName, buildAttachment } from '../attachments';
@@ -215,5 +215,51 @@ describe('Attachments & Export utility suite', () => {
 
     const blobNull = await buildAttachment(11, null);
     expect(blobNull).toBeNull();
+  });
+
+  it('buildTask11ZipBlob retries browser fetch on failure and includes recovered file in zip', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce({ ok: false, status: 500 })
+      .mockResolvedValueOnce({
+        ok: true,
+        headers: new Headers({ 'content-type': 'text/plain' }),
+        text: async () => 'текст',
+      });
+
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      vi.resetModules();
+      const { buildTask11ZipBlob: buildTask11ZipBlobFresh } = await import('../../tasks/task11');
+
+      const remoteWork = {
+        id: 'retry_fetch_work',
+        author: 'Тест',
+        title: 'Повтор',
+        file: 'retry-story.txt',
+        displayName: 'Повтор.txt',
+        path: '__nonexistent_retry_test__/retry-story.txt',
+        subdir: 'Тест',
+        characters: [],
+        phrases: [],
+        hooks: [],
+        relations: [],
+        situations: [],
+      };
+
+      const { blob, missing } = await buildTask11ZipBlobFresh('DEMO-RETRY', 1, 'Тест', [remoteWork]);
+      expect(missing).toEqual([]);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(fetchMock.mock.calls[0][1]).toBeUndefined();
+      expect(String(fetchMock.mock.calls[1][0])).toMatch(/[?&]_=\d+/);
+      expect(fetchMock.mock.calls[1][1]).toEqual({ cache: 'reload' });
+
+      const zip = await JSZip.loadAsync(await blob.arrayBuffer());
+      const entry = zip.file('DEMO-RETRY/Повтор.txt');
+      expect(entry).not.toBeNull();
+      expect(await entry!.async('string')).toBe('текст');
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

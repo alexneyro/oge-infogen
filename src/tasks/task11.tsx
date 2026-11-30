@@ -175,26 +175,66 @@ export async function buildTask11ZipBlob(
 
         // Browser fetch
         if (!rawContent && typeof fetch === 'function') {
-          try {
-            const origin = typeof window !== 'undefined' && window.location && window.location.origin
-              ? window.location.origin
-              : typeof document !== 'undefined' && document.baseURI
-              ? document.baseURI
-              : 'http://localhost:3000';
-            const fetchPath = work.path.startsWith('/') ? work.path : `/texts/${work.path}`;
-            const url = new URL(fetchPath, origin);
-            const response = await fetch(url.toString());
-            if (response.ok) {
-              const contentType = response.headers.get('content-type') || '';
-              if (!contentType.includes('text/html') || work.path.endsWith('.html')) {
-                rawContent = await response.text();
-                if (rawContent && rawContent.trim()) {
-                  textCache.set(work.path, rawContent);
-                }
-              }
+          const origin = typeof window !== 'undefined' && window.location && window.location.origin
+            ? window.location.origin
+            : typeof document !== 'undefined' && document.baseURI
+            ? document.baseURI
+            : 'http://localhost:3000';
+          const fetchPath = work.path.startsWith('/') ? work.path : `/texts/${work.path}`;
+          const baseUrl = new URL(fetchPath, origin);
+
+          let lastReason = 'unknown error';
+          let lastStatus: number | string = 'n/a';
+          let lastContentType = 'n/a';
+
+          for (let attempt = 0; attempt < 3; attempt++) {
+            if (attempt > 0) {
+              await new Promise((resolve) => setTimeout(resolve, 300));
             }
-          } catch (fetchErr) {
-            console.warn(`[Task 11 Zip] Failed network fetch for ${work.path}:`, fetchErr);
+
+            try {
+              let response: Response;
+              if (attempt === 0) {
+                response = await fetch(baseUrl.toString());
+              } else {
+                const retryUrl = new URL(baseUrl.toString());
+                retryUrl.searchParams.set('_', String(Date.now()));
+                response = await fetch(retryUrl.toString(), { cache: 'reload' });
+              }
+
+              lastStatus = typeof response.status === 'number' ? response.status : 'n/a';
+              const contentType = response.headers?.get?.('content-type') || '';
+              lastContentType = contentType || 'n/a';
+
+              if (!response.ok) {
+                lastReason = `HTTP ${lastStatus}`;
+                continue;
+              }
+
+              if (!contentType.includes('text/html') || work.path.endsWith('.html')) {
+                const fetchedText = await response.text();
+                if (fetchedText && fetchedText.trim()) {
+                  rawContent = fetchedText;
+                  textCache.set(work.path, rawContent);
+                  break;
+                }
+                lastReason = 'empty response';
+              } else {
+                lastReason = 'content-type text/html';
+              }
+            } catch (fetchErr) {
+              lastReason = fetchErr instanceof Error && fetchErr.message
+                ? fetchErr.message
+                : String(fetchErr);
+              lastStatus = 'n/a';
+              lastContentType = 'n/a';
+            }
+          }
+
+          if (!rawContent) {
+            console.warn(
+              `[Task 11 Zip] ${work.path}: ${lastReason}, status=${lastStatus}, content-type=${lastContentType}`
+            );
           }
         }
       }
