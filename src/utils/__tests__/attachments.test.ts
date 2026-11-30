@@ -101,7 +101,8 @@ describe('Attachments & Export utility suite', () => {
     expect(missingEmpty).toContain('Пустой.txt');
     const zipEmpty = await JSZip.loadAsync(await blobEmpty.arrayBuffer());
     expect(zipEmpty.file('DEMO-MISSING/Пустой.txt')).toBeNull();
-    expect(zipEmpty.file('DEMO-MISSING/Хамелеон.txt')).not.toBeNull();
+    const firstBase = (WORKS[0].displayName || WORKS[0].file).replace(/\.(txt|html|htm|docx|rtf)$/i, '');
+    expect(zipEmpty.file(`DEMO-MISSING/${firstBase}.txt`)).not.toBeNull();
   });
 
   it('buildTask12ZipBlob generates a valid zip archive with expected structure and byte sizes', async () => {

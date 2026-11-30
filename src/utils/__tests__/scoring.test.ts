@@ -42,9 +42,9 @@ describe('scoring utility suite', () => {
     };
     const { entries } = buildSet(cfg);
     const entry = entries[0];
-    const correctKey = getAnswerKey(entry.taskId, entry.taskData).display;
+    const correctAnswer = (entry.taskData as { acceptedAnswers: string[] }).acceptedAnswers[0];
 
-    const resCorrect = scorePosition(entry.taskId, entry.taskData, correctKey);
+    const resCorrect = scorePosition(entry.taskId, entry.taskData, correctAnswer);
     expect(resCorrect.score).toBe(1);
     expect(resCorrect.maxScore).toBe(1);
     expect(resCorrect.passed).toBe(true);

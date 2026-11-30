@@ -316,12 +316,16 @@ import { normalizeAnswer } from '../utils/normalize';
 export { normalizeAnswer };
 
 function getAuthorGenitive(authorName: string): string {
-  if (authorName.includes('Пушкин')) return 'А. С. Пушкина';
-  if (authorName.includes('Гоголь')) return 'Н. В. Гоголя';
-  if (authorName.includes('Чехов')) return 'А. П. Чехова';
-  if (authorName.includes('Тургенев')) return 'И. С. Тургенева';
-  return authorName;
+  const trimmed = authorName.trim();
+  // Мужские фамилии на -ов/-ев/-ин/-ын (Чехов -> Чехова, Бунин -> Бунина, Саймак -> Саймака)
+  if (/(ов|ев|ёв|ин|ын)$/i.test(trimmed)) return `${trimmed}а`;
+  // Фамилии на -ий/-ый (Гансовский -> Гансовского)
+  if (/(ий|ый)$/i.test(trimmed)) return trimmed.replace(/(ий|ый)$/i, 'ого');
+  // Фамилии на согласную кроме несклоняемых (Кларк -> Кларка, Шефнер -> Шефнера, Вудхаус -> Вудхауса)
+  if (/[бвгджзклмнпрстфхцчшщ]$/i.test(trimmed)) return `${trimmed}а`;
+  return trimmed;
 }
+
 
 export interface Task11Data {
   level: Difficulty;
