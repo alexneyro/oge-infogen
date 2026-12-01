@@ -262,4 +262,130 @@ describe('Attachments & Export utility suite', () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it('buildTask11ZipBlob does not retry on HTTP 403 and records file in blockedMissing', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: false,
+      status: 403,
+      headers: new Headers({ 'content-type': 'text/html' }),
+    });
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      vi.resetModules();
+      const { buildTask11ZipBlob: buildTask11ZipBlobFresh } = await import('../../tasks/task11');
+
+      const blockedWork = {
+        id: 'blocked_403_work',
+        author: 'Тест',
+        title: 'Блок 403',
+        file: 'blocked-403.txt',
+        displayName: 'Блок403.txt',
+        path: '__nonexistent_403_test__/blocked-403.txt',
+        subdir: 'Тест',
+        characters: [],
+        phrases: [],
+        hooks: [],
+        relations: [],
+        situations: [],
+      };
+
+      const result = await buildTask11ZipBlobFresh('DEMO-403', 1, 'Тест', [blockedWork]);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(result.missing).toEqual(['Блок403.txt']);
+      expect(result.blockedMissing).toEqual(['Блок403.txt']);
+      expect(result.otherMissing).toEqual([]);
+      expect(result.totalWorks).toBe(1);
+      expect(warnSpy).toHaveBeenCalledWith(
+        '[Task 11 Zip] __nonexistent_403_test__/blocked-403.txt: HTTP 403, status=403, content-type=text/html'
+      );
+    } finally {
+      warnSpy.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('buildTask11ZipBlob retries twice on HTTP 500 and records file in otherMissing when exhausted', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: false,
+      status: 500,
+      headers: new Headers({ 'content-type': 'text/plain' }),
+    });
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      vi.resetModules();
+      const { buildTask11ZipBlob: buildTask11ZipBlobFresh } = await import('../../tasks/task11');
+
+      const fail500Work = {
+        id: 'fail_500_work',
+        author: 'Тест',
+        title: 'Ошибка 500',
+        file: 'fail-500.txt',
+        displayName: 'Ошибка500.txt',
+        path: '__nonexistent_500_test__/fail-500.txt',
+        subdir: 'Тест',
+        characters: [],
+        phrases: [],
+        hooks: [],
+        relations: [],
+        situations: [],
+      };
+
+      const result = await buildTask11ZipBlobFresh('DEMO-500', 1, 'Тест', [fail500Work]);
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+      expect(result.missing).toEqual(['Ошибка500.txt']);
+      expect(result.blockedMissing).toEqual([]);
+      expect(result.otherMissing).toEqual(['Ошибка500.txt']);
+      expect(result.totalWorks).toBe(1);
+      expect(warnSpy).toHaveBeenCalledWith(
+        '[Task 11 Zip] __nonexistent_500_test__/fail-500.txt: HTTP 500, status=500, content-type=text/plain'
+      );
+    } finally {
+      warnSpy.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('buildTask11ZipBlob does not retry when .txt receives text/html and records file in blockedMissing', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      headers: new Headers({ 'content-type': 'text/html; charset=utf-8' }),
+      text: async () => '<html><body>Blocked by proxy</body></html>',
+    });
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      vi.resetModules();
+      const { buildTask11ZipBlob: buildTask11ZipBlobFresh } = await import('../../tasks/task11');
+
+      const htmlProxyWork = {
+        id: 'html_proxy_work',
+        author: 'Тест',
+        title: 'HTML Прокси',
+        file: 'html-proxy.txt',
+        displayName: 'ПроксиHTML.txt',
+        path: '__nonexistent_html_test__/html-proxy.txt',
+        subdir: 'Тест',
+        characters: [],
+        phrases: [],
+        hooks: [],
+        relations: [],
+        situations: [],
+      };
+
+      const result = await buildTask11ZipBlobFresh('DEMO-HTML', 1, 'Тест', [htmlProxyWork]);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(result.missing).toEqual(['ПроксиHTML.txt']);
+      expect(result.blockedMissing).toEqual(['ПроксиHTML.txt']);
+      expect(result.otherMissing).toEqual([]);
+      expect(warnSpy).toHaveBeenCalledWith(
+        '[Task 11 Zip] __nonexistent_html_test__/html-proxy.txt: content-type text/html, status=200, content-type=text/html; charset=utf-8'
+      );
+    } finally {
+      warnSpy.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
 });

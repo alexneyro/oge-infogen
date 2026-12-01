@@ -1,4 +1,5 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
+import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/react';
 import { WORKS, Work } from '../../data/texts11';
 import {
   generateTask11Data,
@@ -7,8 +8,10 @@ import {
   isShortRelationKind,
   findRelationTargetChar,
   evaluateRelationQuestionData,
+  Task11Data,
 } from '../task11';
 import { makeRng, hashSeed } from '../../utils/rng';
+import { TaskModuleState } from '../../types';
 
 describe('Task 11 L1 generation & author genitive', () => {
   it('getAuthorGenitive корректно склоняет всех 8 авторов из texts11.ts', () => {
@@ -204,6 +207,166 @@ describe('Task 11 answer leak & L2 relation integrity', () => {
     );
     expect(evalMissing.data).toBeNull();
     expect(evalMissing.reason).toBe('target_not_found');
+  });
+});
+
+describe('Task 11 zip download warning UI', () => {
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  function makeDummyTask11Data(selectedWorks: Work[]): Task11Data {
+    const work = selectedWorks[0];
+    return {
+      level: 1,
+      rootDir: 'DEMO-11',
+      author: work.author,
+      authorGenitive: work.author,
+      subdir: '',
+      selectedWorks,
+      targetWork: work,
+      questionType: 'phrase',
+      expectedType: 'fullname',
+      statement: 'Тестовое условие',
+      clueDescription: 'тест',
+      questionTarget: 'имя героя',
+      targetCharacter: { id: 'c1', name: 'Иван', role: 'герой' },
+      acceptedAnswers: ['Иван'],
+      explanation: {
+        level: 1,
+        title: work.title,
+        file: work.file,
+        subdir: work.subdir,
+        clue: 'тест',
+        charName: 'Иван',
+        charRole: 'герой',
+        acceptedList: ['Иван'],
+      },
+      subtype: 'B',
+    };
+  }
+
+  function makeDummyState(): TaskModuleState {
+    return {
+      userAnswer: '',
+      setUserAnswer: () => {},
+      isSubmitted: false,
+      showHints: false,
+    };
+  }
+
+  function makeRemoteWork(id: string, filename: string): Work {
+    return {
+      id,
+      author: 'Тест',
+      title: 'Тестовое произведение',
+      file: filename,
+      displayName: filename,
+      path: `__nonexistent_ui_test__/${id}/${filename}`,
+      subdir: 'Тест',
+      characters: [{ id: 'c1', name: 'Иван', role: 'герой' }],
+      phrases: [],
+      hooks: [],
+      relations: [],
+      situations: [],
+    };
+  }
+
+  async function renderAndTriggerDownload(
+    works: Work[],
+    fetchMock: ReturnType<typeof vi.fn>
+  ) {
+    vi.stubGlobal('fetch', fetchMock);
+    if (!URL.createObjectURL) {
+      Object.defineProperty(URL, 'createObjectURL', {
+        writable: true,
+        configurable: true,
+        value: vi.fn(() => 'blob:mock-url'),
+      });
+    } else {
+      vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:mock-url');
+    }
+    if (!URL.revokeObjectURL) {
+      Object.defineProperty(URL, 'revokeObjectURL', {
+        writable: true,
+        configurable: true,
+        value: vi.fn(),
+      });
+    } else {
+      vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+    }
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    vi.resetModules();
+    const { task11: task11Fresh } = await import('../task11');
+    const taskData = makeDummyTask11Data(works);
+    render(task11Fresh.render(taskData, makeDummyState()) as React.ReactElement);
+
+    const button = screen.getByRole('button', { name: /Скачать архив/i });
+    fireEvent.click(button);
+
+    await waitFor(() => {
+      expect((button as HTMLButtonElement).disabled).toBe(false);
+    }, { timeout: 5000 });
+  }
+
+  it('показывает сообщение про прокси при ответе 403', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: false,
+      status: 403,
+      headers: new Headers({ 'content-type': 'text/html' }),
+    });
+    await renderAndTriggerDownload([makeRemoteWork('ui_403', 'story403.txt')], fetchMock);
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const alert = screen.getByRole('alert');
+    expect(alert.textContent).toBe(
+      'Не все тексты загрузились (не загружено: 1 из 1). Возможно, школьный прокси заблокировал часть файлов. Попробуйте скачать архив ещё раз. Если не получается, отключите прокси в настройках и повторите.'
+    );
+  });
+
+  it('показывает сообщение про прокси при text/html для .txt файла', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      headers: new Headers({ 'content-type': 'text/html' }),
+      text: async () => '<html>Blocked</html>',
+    });
+    await renderAndTriggerDownload([makeRemoteWork('ui_html', 'storyhtml.txt')], fetchMock);
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const alert = screen.getByRole('alert');
+    expect(alert.textContent).toBe(
+      'Не все тексты загрузились (не загружено: 1 из 1). Возможно, школьный прокси заблокировал часть файлов. Попробуйте скачать архив ещё раз. Если не получается, отключите прокси в настройках и повторите.'
+    );
+  });
+
+  it('показывает нейтральное сообщение при сетевой ошибке', async () => {
+    const fetchMock = vi.fn().mockRejectedValue(new Error('Network down'));
+    await renderAndTriggerDownload([makeRemoteWork('ui_net', 'storynet.txt')], fetchMock);
+
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    const alert = screen.getByRole('alert');
+    expect(alert.textContent).toBe(
+      'Не удалось загрузить часть файлов (1 из 1). Проверьте интернет и попробуйте ещё раз.'
+    );
+    expect(alert.textContent).not.toContain('прокси');
+  });
+
+  it('не показывает сообщение, если все файлы загружены без потерь', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      headers: new Headers({ 'content-type': 'text/plain; charset=utf-8' }),
+      text: async () => 'Полный текст произведения.',
+    });
+    await renderAndTriggerDownload([makeRemoteWork('ui_ok', 'storyok.txt')], fetchMock);
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('alert')).toBeNull();
   });
 });
 

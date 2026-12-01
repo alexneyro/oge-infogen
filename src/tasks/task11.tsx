@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { Download, FolderArchive, FileText } from 'lucide-react';
 import { TaskModule, Difficulty, TaskModuleState } from '../types';
 import { WORKS, Work, Character, Hook, Phrase, Relation, Situation } from '../data/texts11';
@@ -125,6 +125,9 @@ const textCache = new Map<string, string>();
 export interface Task11ZipResult {
   blob: Blob;
   missing: string[];
+  blockedMissing: string[];
+  otherMissing: string[];
+  totalWorks: number;
 }
 
 // Build zip archive blob helper
@@ -138,6 +141,8 @@ export async function buildTask11ZipBlob(
   const zip = new JSZip();
   const rootFolder = zip.folder(rootDir) || zip;
   const missing: string[] = [];
+  const blockedMissing: string[] = [];
+  const otherMissing: string[] = [];
 
   let numLevel: Difficulty;
   if (typeof level === 'number' && (level === 1 || level === 2 || level === 3)) {
@@ -151,6 +156,7 @@ export async function buildTask11ZipBlob(
   for (let i = 0; i < works.length; i++) {
     const work = works[i];
     let rawContent = '';
+    let fetchFailureKind: 'blocked' | 'other' | null = null;
 
     if (work.path) {
       if (textCache.has(work.path)) {
@@ -202,25 +208,39 @@ export async function buildTask11ZipBlob(
                 response = await fetch(retryUrl.toString(), { cache: 'reload' });
               }
 
-              lastStatus = typeof response.status === 'number' ? response.status : 'n/a';
+              const status = typeof response.status === 'number' ? response.status : 'n/a';
+              lastStatus = status;
               const contentType = response.headers?.get?.('content-type') || '';
               lastContentType = contentType || 'n/a';
 
               if (!response.ok) {
                 lastReason = `HTTP ${lastStatus}`;
-                continue;
+                fetchFailureKind = status === 403 ? 'blocked' : 'other';
+                const isRetryableStatus =
+                  typeof status === 'number' && (status === 429 || (status >= 500 && status < 600));
+                if (isRetryableStatus) {
+                  continue;
+                }
+                break;
               }
 
-              if (!contentType.includes('text/html') || work.path.endsWith('.html')) {
+              const isHtmlResponse = contentType.toLowerCase().includes('text/html');
+              const isHtmlWork = work.path.toLowerCase().endsWith('.html') || work.path.toLowerCase().endsWith('.htm');
+              if (!isHtmlResponse || isHtmlWork) {
                 const fetchedText = await response.text();
                 if (fetchedText && fetchedText.trim()) {
                   rawContent = fetchedText;
+                  fetchFailureKind = null;
                   textCache.set(work.path, rawContent);
                   break;
                 }
                 lastReason = 'empty response';
+                fetchFailureKind = 'other';
+                break;
               } else {
                 lastReason = 'content-type text/html';
+                fetchFailureKind = 'blocked';
+                break;
               }
             } catch (fetchErr) {
               lastReason = fetchErr instanceof Error && fetchErr.message
@@ -228,6 +248,7 @@ export async function buildTask11ZipBlob(
                 : String(fetchErr);
               lastStatus = 'n/a';
               lastContentType = 'n/a';
+              fetchFailureKind = 'other';
             }
           }
 
@@ -244,6 +265,11 @@ export async function buildTask11ZipBlob(
       const missingName = work.displayName || work.file;
       console.warn(`[Task 11 Zip] Content missing for work "${missingName}"`);
       missing.push(missingName);
+      if (fetchFailureKind === 'blocked') {
+        blockedMissing.push(missingName);
+      } else {
+        otherMissing.push(missingName);
+      }
       continue;
     }
 
@@ -258,6 +284,7 @@ export async function buildTask11ZipBlob(
       } catch (err) {
         console.error(`[Task 11 Zip Error] Failed to add ${baseName}.txt (L1):`, err);
         missing.push(`${baseName}.txt`);
+        otherMissing.push(`${baseName}.txt`);
       }
     } else {
       // Subdirectory structure for L2/L3
@@ -271,6 +298,7 @@ export async function buildTask11ZipBlob(
       } catch (err) {
         console.error(`[Task 11 Zip Error] Failed to add ${baseName}.txt (L${numLevel}):`, err);
         missing.push(`${targetSubdir}/${baseName}.txt`);
+        otherMissing.push(`${targetSubdir}/${baseName}.txt`);
       }
 
       if (numLevel === 2) {
@@ -281,6 +309,7 @@ export async function buildTask11ZipBlob(
         } catch (err) {
           console.error(`[Task 11 Zip Error] Failed to add ${baseName}.htm (L2):`, err);
           missing.push(`${targetSubdir}/${baseName}.htm`);
+          otherMissing.push(`${targetSubdir}/${baseName}.htm`);
         }
 
         try {
@@ -290,6 +319,7 @@ export async function buildTask11ZipBlob(
         } catch (err) {
           console.error(`[Task 11 Zip Error] Failed to add ${baseName}.docx (L2):`, err);
           missing.push(`${targetSubdir}/${baseName}.docx`);
+          otherMissing.push(`${targetSubdir}/${baseName}.docx`);
         }
       } else if (numLevel === 3) {
         // Level 3: .txt plus 1-2 formats from .htm / .docx / .rtf
@@ -312,6 +342,7 @@ export async function buildTask11ZipBlob(
             } catch (err) {
               console.error(`[Task 11 Zip Error] Failed to add ${baseName}.htm (L3):`, err);
               missing.push(`${targetSubdir}/${baseName}.htm`);
+              otherMissing.push(`${targetSubdir}/${baseName}.htm`);
             }
           } else if (fmt === 'docx') {
             try {
@@ -321,6 +352,7 @@ export async function buildTask11ZipBlob(
             } catch (err) {
               console.error(`[Task 11 Zip Error] Failed to add ${baseName}.docx (L3):`, err);
               missing.push(`${targetSubdir}/${baseName}.docx`);
+              otherMissing.push(`${targetSubdir}/${baseName}.docx`);
             }
           } else if (fmt === 'rtf') {
             try {
@@ -329,6 +361,7 @@ export async function buildTask11ZipBlob(
             } catch (err) {
               console.error(`[Task 11 Zip Error] Failed to add ${baseName}.rtf (L3):`, err);
               missing.push(`${targetSubdir}/${baseName}.rtf`);
+              otherMissing.push(`${targetSubdir}/${baseName}.rtf`);
             }
           }
         }
@@ -342,13 +375,37 @@ export async function buildTask11ZipBlob(
     compression: 'DEFLATE',
     compressionOptions: { level: 1 },
   });
-  return { blob, missing };
+  return {
+    blob,
+    missing,
+    blockedMissing,
+    otherMissing,
+    totalWorks: works.length,
+  };
+}
+
+export function getTask11ZipWarningMessage(
+  result: Pick<Task11ZipResult, 'missing' | 'blockedMissing' | 'otherMissing' | 'totalWorks'>
+): string | null {
+  if (result.missing.length === 0) return null;
+  const missingCount = result.missing.length;
+  const totalCount = result.totalWorks;
+  if (result.blockedMissing.length > 0) {
+    return `Не все тексты загрузились (не загружено: ${missingCount} из ${totalCount}). Возможно, школьный прокси заблокировал часть файлов. Попробуйте скачать архив ещё раз. Если не получается, отключите прокси в настройках и повторите.`;
+  }
+  return `Не удалось загрузить часть файлов (${missingCount} из ${totalCount}). Проверьте интернет и попробуйте ещё раз.`;
 }
 
 // Download zip archive helper
-export async function downloadTask11Zip(rootDir: string, level: Difficulty, defaultSubdir: string, works: Work[]): Promise<void> {
-  const { blob } = await buildTask11ZipBlob(rootDir, level, defaultSubdir, works);
-  saveBlob(blob, `${rootDir}.zip`);
+export async function downloadTask11Zip(
+  rootDir: string,
+  level: Difficulty,
+  defaultSubdir: string,
+  works: Work[]
+): Promise<Task11ZipResult> {
+  const result = await buildTask11ZipBlob(rootDir, level, defaultSubdir, works);
+  saveBlob(result.blob, `${rootDir}.zip`);
+  return result;
 }
 
 // Answer normalization helper (re-exported from universal utility)
@@ -1483,7 +1540,13 @@ interface Task11ViewProps {
 
 const Task11View: React.FC<Task11ViewProps> = ({ taskData, state }) => {
   const [isDownloading, setIsDownloading] = useState(false);
+  const [zipWarning, setZipWarning] = useState<string | null>(null);
   const [missingFiles, setMissingFiles] = useState<string[]>([]);
+
+  useEffect(() => {
+    setZipWarning(null);
+    setMissingFiles([]);
+  }, [taskData]);
 
   const numLevel: Difficulty = (
     typeof taskData.level === 'number'
@@ -1494,19 +1557,25 @@ const Task11View: React.FC<Task11ViewProps> = ({ taskData, state }) => {
   const handleDownload = async () => {
     try {
       setIsDownloading(true);
+      setZipWarning(null);
       setMissingFiles([]);
-      const { blob, missing } = await buildTask11ZipBlob(
+      const result = await downloadTask11Zip(
         taskData.rootDir,
         numLevel,
         taskData.subdir,
         taskData.selectedWorks
       );
-      saveBlob(blob, `${taskData.rootDir}.zip`);
-      if (missing.length > 0) {
-        setMissingFiles(missing);
+      const warning = getTask11ZipWarningMessage(result);
+      if (warning) {
+        setZipWarning(warning);
+        setMissingFiles(result.missing);
       }
     } catch (err) {
       console.error('Failed to download zip:', err);
+      const total = taskData.selectedWorks.length;
+      setZipWarning(
+        `Не удалось загрузить часть файлов (${total} из ${total}). Проверьте интернет и попробуйте ещё раз.`
+      );
     } finally {
       setIsDownloading(false);
     }
@@ -1532,15 +1601,19 @@ const Task11View: React.FC<Task11ViewProps> = ({ taskData, state }) => {
             <span>{isDownloading ? 'Формирование архива…' : `Скачать архив (${taskData.rootDir}.zip)`}</span>
             <Download className="w-4 h-4 ml-1 opacity-80" />
           </ActionButton>
-          {missingFiles.length > 0 && (
-            <div className="mt-3 p-3 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-700 text-amber-900 dark:text-amber-200 text-sm">
-              <p className="font-semibold">Внимание: не удалось загрузить следующие файлы (архив сформирован без них):</p>
-              <ul className="list-disc list-inside mt-1 text-xs space-y-0.5">
-                {missingFiles.map((file, idx) => (
-                  <li key={idx}>{file}</li>
-                ))}
-              </ul>
-            </div>
+          {zipWarning && (
+            <HintBox className="mt-3">
+              <p className="font-semibold leading-snug" role="alert">
+                {zipWarning}
+              </p>
+              {missingFiles.length > 0 && (
+                <ul className="list-disc list-inside mt-1.5 text-xs space-y-0.5 opacity-90">
+                  {missingFiles.map((file, idx) => (
+                    <li key={idx}>{file}</li>
+                  ))}
+                </ul>
+              )}
+            </HintBox>
           )}
           <p className="text-xs text-theme-text-muted mt-2">
             {numLevel === 1
