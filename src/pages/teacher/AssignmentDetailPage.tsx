@@ -63,6 +63,7 @@ export interface AssignmentDetail {
   due_date: string | null;
   max_attempts: number | null;
   is_active: boolean;
+  assignment_type?: 'homework' | 'classwork';
   audience: 'class' | 'selected';
   created_at: string;
   set_config: Record<string, unknown> | null;
@@ -196,6 +197,7 @@ export const AssignmentDetailPage: React.FC = () => {
           due_date: assignRow.due_date,
           max_attempts: assignRow.max_attempts ?? null,
           is_active: assignRow.is_active,
+          assignment_type: assignRow.assignment_type || 'homework',
           audience: assignRow.audience ?? 'class',
           created_at: assignRow.created_at,
           set_config: assignRow.set_config,
@@ -395,6 +397,15 @@ export const AssignmentDetailPage: React.FC = () => {
                 >
                   {assignment.is_active ? 'Активно' : 'Неактивно'}
                 </span>
+                {(assignment.assignment_type || 'homework') === 'classwork' ? (
+                  <span className="inline-block px-2.5 py-1 rounded-lg text-[11px] font-bold bg-teal-50 dark:bg-teal-950/50 text-teal-700 dark:text-teal-300 border border-teal-300 dark:border-teal-800 whitespace-nowrap">
+                    Классная
+                  </span>
+                ) : (
+                  <span className="inline-block px-2.5 py-1 rounded-lg text-[11px] font-bold bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300 border border-blue-300 dark:border-blue-800 whitespace-nowrap">
+                    Домашняя
+                  </span>
+                )}
                 {assignment.audience === 'selected' && (
                   <span className="px-2.5 py-0.5 rounded-lg text-[11px] font-semibold bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300 border border-blue-300 dark:border-blue-800">
                     Выдано выбранным ученикам: {totalStudents}

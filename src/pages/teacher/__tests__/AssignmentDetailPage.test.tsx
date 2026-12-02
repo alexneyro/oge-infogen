@@ -236,4 +236,84 @@ describe('AssignmentDetailPage — фильтрация журнала по assi
     expect(screen.getByText('Иванов Иван')).toBeTruthy();
     expect(screen.getByText('Петров Пётр')).toBeTruthy();
   });
+
+  it.each([
+    {
+      label: 'homework',
+      assignmentType: 'homework',
+      expectedText: 'Домашняя',
+      expectedClasses: ['bg-blue-50', 'text-blue-700', 'border-blue-300', 'dark:bg-blue-950/50'],
+    },
+    {
+      label: 'classwork',
+      assignmentType: 'classwork',
+      expectedText: 'Классная',
+      expectedClasses: ['bg-teal-50', 'text-teal-700', 'border-teal-300', 'dark:bg-teal-950/50'],
+    },
+    {
+      label: 'отсутствующего assignment_type',
+      assignmentType: undefined,
+      expectedText: 'Домашняя',
+      expectedClasses: ['bg-blue-50', 'text-blue-700', 'border-blue-300', 'dark:bg-blue-950/50'],
+    },
+  ])('показывает в шапке бейдж типа работы для $label', async ({ assignmentType, expectedText, expectedClasses }) => {
+    fromMock.mockImplementation((table: string) => {
+      if (table === 'assignments') {
+        return {
+          select: () => ({
+            eq: () => ({
+              maybeSingle: () =>
+                Promise.resolve({
+                  data: {
+                    id: 'assign-1',
+                    title: 'Проверка типа',
+                    class_id: 'class-1',
+                    classes: { name: '9А' },
+                    due_date: null,
+                    max_attempts: null,
+                    is_active: true,
+                    assignment_type: assignmentType,
+                    audience: 'class',
+                    created_at: '2026-11-20T10:00:00Z',
+                    set_config: null,
+                  },
+                  error: null,
+                }),
+            }),
+          }),
+        };
+      }
+      if (table === 'class_members') {
+        return {
+          select: () => ({
+            eq: () => Promise.resolve({ data: [], error: null }),
+          }),
+        };
+      }
+      if (table === 'sessions') {
+        const orderChain: any = {
+          order: () => orderChain,
+          then: (resolve: (val: any) => void) => resolve({ data: [], error: null }),
+        };
+        return {
+          select: () => ({
+            eq: () => orderChain,
+          }),
+        };
+      }
+      throw new Error(`Unexpected table: ${table}`);
+    });
+
+    render(<AssignmentDetailPage />);
+
+    await waitFor(() => {
+      expect(screen.getByText('Проверка типа')).toBeTruthy();
+    });
+
+    const badge = screen.getByText(expectedText);
+    expect(badge.className).toContain('px-2.5 py-1 rounded-lg text-[11px] font-bold');
+    for (const cls of expectedClasses) {
+      expect(badge.className).toContain(cls);
+    }
+  });
 });

@@ -7,12 +7,14 @@ const {
   joinClassByCodeMock,
   navigateMock,
   fetchAssignmentsMock,
+  fromMock,
 } = vi.hoisted(() => ({
   useAssignmentsMock: vi.fn(),
   useAuthMock: vi.fn(),
   joinClassByCodeMock: vi.fn(),
   navigateMock: vi.fn(),
   fetchAssignmentsMock: vi.fn(),
+  fromMock: vi.fn(),
 }));
 
 vi.mock('react-router-dom', () => ({
@@ -33,7 +35,7 @@ vi.mock('../../../hooks/useJoinClass', () => ({
 
 vi.mock('../../../lib/supabase', () => ({
   supabase: {
-    from: vi.fn(),
+    from: fromMock,
   },
 }));
 
@@ -198,5 +200,104 @@ describe('AssignmentsPage — пустой экран и вступление в
 
     expect(screen.getByText('Класс с таким кодом не найден. Проверьте код.')).toBeTruthy();
     expect(sessionStorage.getItem('joinClassNotice')).toBeNull();
+  });
+
+  it('показывает цветной бейдж типа работы («Домашняя», «Классная» и fallback для отсутствующего типа) в карточке задания', async () => {
+    fromMock.mockReturnValue({
+      select: () => ({
+        eq: () => ({
+          in: () => Promise.resolve({ data: [], error: null }),
+        }),
+      }),
+    });
+
+    useAssignmentsMock.mockReturnValue({
+      assignments: [
+        {
+          id: 'a-hw',
+          class_id: 'c1',
+          class_name: '9А',
+          title: 'Домашнее задание 1',
+          variant_seed: null,
+          set_config: { code: 'ABC' },
+          due_date: null,
+          max_attempts: null,
+          hide_review: false,
+          assignment_type: 'homework',
+          audience: 'class',
+          created_at: '2026-11-20T10:00:00Z',
+          is_active: true,
+        },
+        {
+          id: 'a-cw',
+          class_id: 'c1',
+          class_name: '9А',
+          title: 'Классная работа 1',
+          variant_seed: null,
+          set_config: { code: 'DEF' },
+          due_date: null,
+          max_attempts: null,
+          hide_review: false,
+          assignment_type: 'classwork',
+          audience: 'class',
+          created_at: '2026-11-21T10:00:00Z',
+          is_active: true,
+        },
+        {
+          id: 'a-legacy',
+          class_id: 'c1',
+          class_name: '9Б',
+          title: 'Задание без типа',
+          variant_seed: null,
+          set_config: { code: 'GHI' },
+          due_date: null,
+          max_attempts: null,
+          hide_review: false,
+          assignment_type: undefined as unknown as 'homework',
+          audience: 'class',
+          created_at: '2026-11-22T10:00:00Z',
+          is_active: true,
+        },
+      ],
+      loading: false,
+      error: null,
+      hasClasses: true,
+      fetchAssignments: fetchAssignmentsMock,
+    });
+
+    render(<AssignmentsPage />);
+
+    await waitFor(() => {
+      expect(screen.getByText('Домашнее задание 1')).toBeTruthy();
+    });
+
+    const hwHeader = screen.getByText('Домашнее задание 1').parentElement!;
+    const hwBadge = Array.from(hwHeader.querySelectorAll('span')).find(
+      (s) => s.textContent === 'Домашняя'
+    )!;
+    expect(hwBadge).toBeTruthy();
+    expect(hwBadge.className).toContain('bg-blue-50');
+    expect(hwBadge.className).toContain('text-blue-700');
+    expect(hwBadge.className).toContain('border-blue-300');
+    expect(hwBadge.className).toContain('shrink-0');
+
+    const cwHeader = screen.getByText('Классная работа 1').parentElement!;
+    const cwBadge = Array.from(cwHeader.querySelectorAll('span')).find(
+      (s) => s.textContent === 'Классная'
+    )!;
+    expect(cwBadge).toBeTruthy();
+    expect(cwBadge.className).toContain('bg-teal-50');
+    expect(cwBadge.className).toContain('text-teal-700');
+    expect(cwBadge.className).toContain('border-teal-300');
+    expect(cwBadge.className).toContain('shrink-0');
+
+    const legacyHeader = screen.getByText('Задание без типа').parentElement!;
+    const legacyBadge = Array.from(legacyHeader.querySelectorAll('span')).find(
+      (s) => s.textContent === 'Домашняя'
+    )!;
+    expect(legacyBadge).toBeTruthy();
+    expect(legacyBadge.className).toContain('bg-blue-50');
+    expect(legacyBadge.className).toContain('text-blue-700');
+    expect(legacyBadge.className).toContain('shrink-0');
   });
 });

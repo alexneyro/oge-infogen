@@ -458,6 +458,15 @@ export const AssignmentsPage: React.FC = () => {
                     <h3 className="text-sm font-bold text-theme-text truncate">
                       {assignment.title}
                     </h3>
+                    {(assignment.assignment_type || 'homework') === 'classwork' ? (
+                      <span className="inline-block px-2.5 py-1 rounded-lg text-[11px] font-bold bg-teal-50 dark:bg-teal-950/50 text-teal-700 dark:text-teal-300 border border-teal-300 dark:border-teal-800 whitespace-nowrap shrink-0">
+                        Классная
+                      </span>
+                    ) : (
+                      <span className="inline-block px-2.5 py-1 rounded-lg text-[11px] font-bold bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300 border border-blue-300 dark:border-blue-800 whitespace-nowrap shrink-0">
+                        Домашняя
+                      </span>
+                    )}
                     {assignment.class_name && (
                       <span className="px-2 py-0.5 text-[11px] font-medium rounded-md bg-blue-50 dark:bg-blue-950/50 text-blue-600 dark:text-blue-400 border border-blue-200 dark:border-blue-800 shrink-0">
                         {assignment.class_name}
