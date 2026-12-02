@@ -1,5 +1,6 @@
 import { TASK13_TEXTS, TASK13_TABLES } from '../src/data/task13data';
 import { WORKS, Work, Character } from '../src/data/texts11';
+import { evaluateRelationQuestionData, countValidQuestionsForWork } from '../src/tasks/task11';
 import { RAW_SENTENCES } from '../src/data/sentences';
 import {
   LAST_NAMES_MALE,
@@ -35,6 +36,24 @@ import {
   MOVE_TEMPLATES,
 } from '../src/data/urls';
 import { rawWords, MALE_NAMES, FEMALE_NAMES } from '../src/data/words';
+import {
+  ROOT_DIRS_POOL,
+  GENRE_AUTHORS,
+  EXTENSION_GROUPS,
+  EXTENSIONS as TASK12_EXTENSIONS,
+  NAME_TEMPLATES,
+  MASK_SINGLE_LETTERS,
+  MASK_LETTER_PAIRS,
+  ALLOWED_MASK_LETTERS,
+  FOLDER_WORD_FORMS,
+  QUESTION_OPENINGS,
+  LOCATION_VERBS,
+  TASK12_CONDITION_TYPES,
+  TASK12_EXTENSION_EXCLUSION_RULES,
+  TASK12_SIZE_QUERY_FORMAT,
+  TASK12_SIZE_HINT_TEXT,
+  TASK12_RANGE_QUERY_ENABLED,
+} from '../src/data/task12Data';
 import fs from 'fs';
 import path from 'path';
 
@@ -81,6 +100,7 @@ interface BankStats {
   elements: number;
   errors: number;
   warnings: number;
+  task12ConditionTypes?: string;
 }
 const bankStatsList: BankStats[] = [];
 
@@ -1018,6 +1038,75 @@ console.log(`  - Число предупреждений: ${task11Warnings.lengt
 console.log(`      * MULTI_LOCAL (активных):  ${multiLocalWarningsCount}`);
 console.log(`      * MULTI_LOCAL (подавлено): ${suppressedMultiLocalCount} (самоотвечающие)`);
 task11Warnings.forEach(w => console.log(`      [ПРЕДУПРЕЖДЕНИЕ] ${w}`));
+
+// Таблица пригодности вопросов на Л2 и проверка наличия вопросов на всех уровнях
+interface RelationL2Row {
+  workId: string;
+  validAboutPhrasesL2: number;
+  validHooksL2: number;
+  valid: number;
+  rejectedKind: number;
+  rejectedTarget: number;
+  rejectedLeak: number;
+}
+const relationL2Rows: RelationL2Row[] = [];
+
+WORKS.forEach(w => {
+  if (w.isStub) return;
+  let valid = 0;
+  let rejectedKind = 0;
+  let rejectedTarget = 0;
+  let rejectedLeak = 0;
+
+  w.relations.forEach(rel => {
+    const evalRes = evaluateRelationQuestionData(w, rel, 'DEMO-11');
+    if (evalRes.data) {
+      valid++;
+    } else if (evalRes.reason === 'kind') {
+      rejectedKind++;
+    } else if (evalRes.reason === 'leak') {
+      rejectedLeak++;
+    } else {
+      rejectedTarget++;
+    }
+  });
+
+  const qCounts = countValidQuestionsForWork(w);
+
+  relationL2Rows.push({
+    workId: w.id,
+    validAboutPhrasesL2: qCounts.l2AboutPhrases,
+    validHooksL2: qCounts.l2Hooks,
+    valid,
+    rejectedKind,
+    rejectedTarget,
+    rejectedLeak,
+  });
+
+  (['l1', 'l2', 'l3'] as const).forEach((lvlKey, idx) => {
+    if (qCounts[lvlKey] === 0) {
+      const levelNum = idx + 1;
+      defects.push({
+        datasetId: w.id,
+        location: `L${levelNum}`,
+        code: 'NO_VALID_QUESTIONS',
+        message: `[NO_VALID_QUESTIONS] У произведения "${w.id}" на уровне Л${levelNum} не осталось ни одного пригодного вопроса без утечки ответа`,
+      });
+    }
+  });
+});
+
+const noAboutOrRelL2Count = relationL2Rows.filter(
+  row => row.validAboutPhrasesL2 === 0 && row.valid === 0
+).length;
+
+console.log('\nТАБЛИЦА ПРИГОДНОСТИ ВОПРОСОВ НА Л2 (ЗАДАНИЕ 11):');
+console.log('произведение | пригодных phrase(aboutId) на Л2 | пригодных hook_detail на Л2 | пригодных relation на Л2 | отброшено relation (kind / цель не найдена / утечка)');
+console.log('---|---|---|---|---');
+relationL2Rows.forEach(row => {
+  console.log(`${row.workId} | ${row.validAboutPhrasesL2} | ${row.validHooksL2} | ${row.valid} | ${row.rejectedKind} / ${row.rejectedTarget} / ${row.rejectedLeak}`);
+});
+console.log(`произведений без phrase(aboutId) и без relation на Л2: ${noAboutOrRelL2Count}`);
 console.log('======================================================\n');
 
 // ==========================================
@@ -1295,6 +1384,537 @@ bankStatsList.push({
 });
 
 // ==========================================
+// 7. Проверка банков Задания 12 (task12Data.ts)
+// ==========================================
+
+const WIN_FORBIDDEN_RE = /[<>:"/\\|?*\x00-\x1F]/;
+const WIN_TRAILING_RE = /[. ]$/;
+const TASK12_MAX_NAME_LEN = 40;
+
+function checkTask12FsName(datasetId: string, loc: string, val: string): number {
+  let err = 0;
+  if (!val || val.trim().length === 0) {
+    defects.push({ datasetId, location: loc, message: `[EMPTY_ITEM] Пустое имя`, code: 'EMPTY_ITEM' });
+    return 1;
+  }
+  if (val !== val.trim()) {
+    defects.push({ datasetId, location: loc, message: `[TRIM] Пробелы по краям: "${val}"`, code: 'TRIM' });
+    err++;
+  }
+  if (/\s{2,}/.test(val)) {
+    defects.push({ datasetId, location: loc, message: `[DOUBLE_SPACE] Двойной пробел: "${val}"`, code: 'DOUBLE_SPACE' });
+    err++;
+  }
+  if (WIN_FORBIDDEN_RE.test(val) || WIN_TRAILING_RE.test(val)) {
+    defects.push({
+      datasetId,
+      location: loc,
+      message: `[INVALID_FS_NAME] Недопустимые символы Windows или точка/пробел в конце: "${val}"`,
+      code: 'INVALID_FS_NAME',
+    });
+    err++;
+  }
+  if (val.length > TASK12_MAX_NAME_LEN) {
+    defects.push({
+      datasetId,
+      location: loc,
+      message: `[NAME_TOO_LONG] Длина (${val.length}) > ${TASK12_MAX_NAME_LEN}: "${val}"`,
+      code: 'NAME_TOO_LONG',
+    });
+    err++;
+  }
+  return err;
+}
+
+// 7.1 Корневые каталоги
+let t12RootsErrors = 0;
+const t12RootsSeen = new Set<string>();
+const TASK12_FORBIDDEN_ROOT_WORDS = ['poetry', 'prose', 'drama', 'fiction', 'lit', 'book', 'text'];
+
+function getRussianStem(word: string): string {
+  const low = word.toLowerCase();
+  const stripped = low.replace(/(ский|цкий|ова|ева|ика|ия|ая|ое|ие|ые|ий|ый|ой|ы|и|а|я|о|е|у|ю|ь|й)$/i, '');
+  return stripped.length >= 3 ? stripped : low;
+}
+
+const t12Stems: { label: string; stem: string }[] = [];
+Object.entries(GENRE_AUTHORS).forEach(([genre, authors]) => {
+  t12Stems.push({ label: `жанр "${genre}"`, stem: getRussianStem(genre) });
+  authors.forEach(a => t12Stems.push({ label: `автор "${a}"`, stem: getRussianStem(a) }));
+});
+
+if (ROOT_DIRS_POOL.length < 8) {
+  defects.push({
+    datasetId: 'TASK12_ROOT_DIRS',
+    location: 'root',
+    message: `[BANK_TOO_SMALL] Количество корней (${ROOT_DIRS_POOL.length}) < 8`,
+    code: 'BANK_TOO_SMALL',
+  });
+  t12RootsErrors++;
+}
+ROOT_DIRS_POOL.forEach((r, idx) => {
+  t12RootsErrors += checkTask12FsName('TASK12_ROOT_DIRS', `[${idx}]`, r);
+  const low = r.toLowerCase();
+  if (t12RootsSeen.has(low)) {
+    defects.push({ datasetId: 'TASK12_ROOT_DIRS', location: `[${idx}]`, message: `[DUP_ITEM] Дубль корня: "${r}"`, code: 'DUP_ITEM' });
+    t12RootsErrors++;
+  }
+  t12RootsSeen.add(low);
+
+  for (const fw of TASK12_FORBIDDEN_ROOT_WORDS) {
+    if (low.includes(fw)) {
+      defects.push({
+        datasetId: 'TASK12_ROOT_DIRS',
+        location: `[${idx}]`,
+        message: `[NON_NEUTRAL_ROOT] Корень "${r}" содержит тематическое слово "${fw}"`,
+        code: 'NON_NEUTRAL_ROOT',
+      });
+      t12RootsErrors++;
+    }
+  }
+  for (const { label, stem } of t12Stems) {
+    if (low.includes(stem)) {
+      defects.push({
+        datasetId: 'TASK12_ROOT_DIRS',
+        location: `[${idx}]`,
+        message: `[ROOT_STEM_COLLISION] Корень "${r}" содержит основу "${stem}" (${label})`,
+        code: 'ROOT_STEM_COLLISION',
+      });
+      t12RootsErrors++;
+    }
+  }
+});
+bankStatsList.push({ name: 'TASK12:ROOT_DIRS_POOL', elements: ROOT_DIRS_POOL.length, errors: t12RootsErrors, warnings: 0 });
+
+// 7.2 Жанры и авторы
+let t12GenreAuthorErrors = 0;
+const t12GenreEntries = Object.entries(GENRE_AUTHORS);
+const t12GenresSeen = new Set<string>();
+const t12AuthorsGlobalSeen = new Map<string, string>();
+let t12TotalAuthors = 0;
+
+if (t12GenreEntries.length < 3) {
+  defects.push({
+    datasetId: 'TASK12_GENRE_AUTHORS',
+    location: 'genres',
+    message: `[BANK_TOO_SMALL] Количество жанров (${t12GenreEntries.length}) < 3`,
+    code: 'BANK_TOO_SMALL',
+  });
+  t12GenreAuthorErrors++;
+}
+
+t12GenreEntries.forEach(([genre, authors]) => {
+  t12GenreAuthorErrors += checkTask12FsName('TASK12_GENRE_AUTHORS', `genre:${genre}`, genre);
+  const gLow = genre.toLowerCase();
+  if (t12GenresSeen.has(gLow)) {
+    defects.push({ datasetId: 'TASK12_GENRE_AUTHORS', location: genre, message: `[DUP_ITEM] Дубль жанра: "${genre}"`, code: 'DUP_ITEM' });
+    t12GenreAuthorErrors++;
+  }
+  t12GenresSeen.add(gLow);
+
+  if (t12RootsSeen.has(gLow)) {
+    defects.push({
+      datasetId: 'TASK12_GENRE_AUTHORS',
+      location: genre,
+      message: `[NAME_COLLISION] Имя жанра "${genre}" совпадает с корневым каталогом`,
+      code: 'NAME_COLLISION',
+    });
+    t12GenreAuthorErrors++;
+  }
+
+  if (authors.length < 3) {
+    defects.push({
+      datasetId: 'TASK12_GENRE_AUTHORS',
+      location: genre,
+      message: `[BANK_TOO_SMALL] В жанре "${genre}" меньше 3 авторов (${authors.length})`,
+      code: 'BANK_TOO_SMALL',
+    });
+    t12GenreAuthorErrors++;
+  }
+
+  const localAuthorsSeen = new Set<string>();
+  authors.forEach((author, aIdx) => {
+    t12TotalAuthors++;
+    t12GenreAuthorErrors += checkTask12FsName('TASK12_GENRE_AUTHORS', `${genre}[${aIdx}]`, author);
+    const aLow = author.toLowerCase();
+    if (localAuthorsSeen.has(aLow)) {
+      defects.push({
+        datasetId: 'TASK12_GENRE_AUTHORS',
+        location: `${genre}[${aIdx}]`,
+        message: `[DUP_ITEM] Повтор автора "${author}" в жанре "${genre}"`,
+        code: 'DUP_ITEM',
+      });
+      t12GenreAuthorErrors++;
+    }
+    localAuthorsSeen.add(aLow);
+
+    if (t12AuthorsGlobalSeen.has(aLow)) {
+      defects.push({
+        datasetId: 'TASK12_GENRE_AUTHORS',
+        location: `${genre}[${aIdx}]`,
+        message: `[DUP_AUTHOR_CROSS_GENRE] Автор "${author}" уже есть в жанре "${t12AuthorsGlobalSeen.get(aLow)}"`,
+        code: 'DUP_AUTHOR_CROSS_GENRE',
+      });
+      t12GenreAuthorErrors++;
+    } else {
+      t12AuthorsGlobalSeen.set(aLow, genre);
+    }
+
+    if (t12RootsSeen.has(aLow)) {
+      defects.push({
+        datasetId: 'TASK12_GENRE_AUTHORS',
+        location: `${genre}[${aIdx}]`,
+        message: `[NAME_COLLISION] Автор "${author}" совпадает с корневым каталогом`,
+        code: 'NAME_COLLISION',
+      });
+      t12GenreAuthorErrors++;
+    }
+    if (t12GenresSeen.has(aLow)) {
+      defects.push({
+        datasetId: 'TASK12_GENRE_AUTHORS',
+        location: `${genre}[${aIdx}]`,
+        message: `[NAME_COLLISION] Автор "${author}" совпадает с именем жанра`,
+        code: 'NAME_COLLISION',
+      });
+      t12GenreAuthorErrors++;
+    }
+  });
+});
+bankStatsList.push({
+  name: 'TASK12:GENRE_AUTHORS (жанры/авторы)',
+  elements: t12GenreEntries.length + t12TotalAuthors,
+  errors: t12GenreAuthorErrors,
+  warnings: 0,
+});
+
+// 7.3 Расширения и шаблоны имён
+let t12ExtErrors = 0;
+const t12ExtsSeen = new Set<string>();
+TASK12_EXTENSIONS.forEach((ext, idx) => {
+  t12ExtErrors += checkTask12FsName('TASK12_EXTENSIONS', `[${idx}]`, ext);
+  if (!/^[a-z0-9]+$/.test(ext)) {
+    defects.push({ datasetId: 'TASK12_EXTENSIONS', location: `[${idx}]`, message: `[INVALID_EXT] Некорректное расширение: "${ext}"`, code: 'INVALID_EXT' });
+    t12ExtErrors++;
+  }
+  if (t12ExtsSeen.has(ext.toLowerCase())) {
+    defects.push({ datasetId: 'TASK12_EXTENSIONS', location: `[${idx}]`, message: `[DUP_ITEM] Дубль расширения: "${ext}"`, code: 'DUP_ITEM' });
+    t12ExtErrors++;
+  }
+  t12ExtsSeen.add(ext.toLowerCase());
+});
+if (EXTENSION_GROUPS.length === 0) {
+  defects.push({ datasetId: 'TASK12_EXTENSION_GROUPS', location: 'root', message: 'EXTENSION_GROUPS пуст', code: 'EMPTY_BANK' });
+  t12ExtErrors++;
+}
+
+// Проверка правила исключения htm/html и отсутствия других 3-символьных расширений-префиксов
+const htmRule = TASK12_EXTENSION_EXCLUSION_RULES.find(
+  r => r.whenConditionUsesExt.toLowerCase() === 'htm'
+);
+if (
+  !htmRule ||
+  !htmRule.forbidInArchiveExts.some(e => e.toLowerCase() === 'html') ||
+  !htmRule.allowReverseAsDistractor
+) {
+  defects.push({
+    datasetId: 'TASK12_EXTENSION_EXCLUSION_RULES',
+    location: 'htm_excludes_html',
+    message: '[MISSING_RULE] В task12Data.ts отсутствует или некорректно задано правило исключения .html при участии htm',
+    code: 'MISSING_RULE',
+  });
+  t12ExtErrors++;
+}
+
+const checkNoUnexpectedThreeCharPrefix = (bankId: string, exts: string[]) => {
+  for (const a of exts) {
+    const aLow = a.toLowerCase();
+    if (aLow.length !== 3) continue;
+    for (const b of exts) {
+      const bLow = b.toLowerCase();
+      if (bLow.length > 3 && bLow.startsWith(aLow)) {
+        if (aLow === 'htm' && bLow === 'html') continue;
+        defects.push({
+          datasetId: bankId,
+          location: `${a}/${b}`,
+          message: `[PREFIX_EXT_COLLISION] 3-символьное расширение "${a}" является префиксом "${b}" (кроме htm/html не допускается)`,
+          code: 'PREFIX_EXT_COLLISION',
+        });
+        t12ExtErrors++;
+      }
+    }
+  }
+};
+checkNoUnexpectedThreeCharPrefix('TASK12_EXTENSIONS', TASK12_EXTENSIONS);
+EXTENSION_GROUPS.forEach(g => {
+  checkNoUnexpectedThreeCharPrefix(`TASK12_EXTENSION_GROUPS:${g.id}`, g.extensions);
+});
+
+bankStatsList.push({ name: 'TASK12:EXTENSIONS', elements: TASK12_EXTENSIONS.length, errors: t12ExtErrors, warnings: 0 });
+
+let t12NameTplErrors = 0;
+const t12NamesSeen = new Set<string>();
+NAME_TEMPLATES.forEach((tpl, idx) => {
+  t12NameTplErrors += checkTask12FsName('TASK12_NAME_TEMPLATES', `[${idx}]`, tpl);
+  if (tpl.includes('.')) {
+    defects.push({ datasetId: 'TASK12_NAME_TEMPLATES', location: `[${idx}]`, message: `[DOT_IN_NAME] Точка в шаблоне имени: "${tpl}"`, code: 'DOT_IN_NAME' });
+    t12NameTplErrors++;
+  }
+  const low = tpl.toLowerCase();
+  if (t12NamesSeen.has(low)) {
+    defects.push({ datasetId: 'TASK12_NAME_TEMPLATES', location: `[${idx}]`, message: `[DUP_ITEM] Дубль шаблона имени: "${tpl}"`, code: 'DUP_ITEM' });
+    t12NameTplErrors++;
+  }
+  t12NamesSeen.add(low);
+});
+bankStatsList.push({ name: 'TASK12:NAME_TEMPLATES', elements: NAME_TEMPLATES.length, errors: t12NameTplErrors, warnings: 0 });
+
+// 7.4 Маски (1–2 буквы) и непересечение букв с расширениями
+let t12MaskErrors = 0;
+const extLettersSet = new Set(TASK12_EXTENSIONS.join('').toLowerCase().split(''));
+const allowedMaskSet = new Set(ALLOWED_MASK_LETTERS.map(c => c.toLowerCase()));
+const checkMaskList = (bankId: string, list: string[], expectedLen: number) => {
+  const seen = new Set<string>();
+  list.forEach((pat, idx) => {
+    const low = pat.toLowerCase();
+    if (!new RegExp(`^[a-z]{${expectedLen}}$`).test(low)) {
+      defects.push({
+        datasetId: bankId,
+        location: `[${idx}]`,
+        message: `[INVALID_MASK] Неверная маска (ожидалось ${expectedLen} лат. буквы): "${pat}"`,
+        code: 'INVALID_MASK',
+      });
+      t12MaskErrors++;
+    }
+    if (seen.has(low)) {
+      defects.push({ datasetId: bankId, location: `[${idx}]`, message: `[DUP_ITEM] Дубль маски: "${pat}"`, code: 'DUP_ITEM' });
+      t12MaskErrors++;
+    }
+    seen.add(low);
+    for (const ch of low) {
+      if (!allowedMaskSet.has(ch)) {
+        defects.push({
+          datasetId: bankId,
+          location: `[${idx}]`,
+          message: `[DISALLOWED_MASK_LETTER] Буква '${ch}' в маске "${pat}" не входит в допустимый набор (${ALLOWED_MASK_LETTERS.join(', ')})`,
+          code: 'DISALLOWED_MASK_LETTER',
+        });
+        t12MaskErrors++;
+      }
+      if (extLettersSet.has(ch)) {
+        defects.push({
+          datasetId: bankId,
+          location: `[${idx}]`,
+          message: `[MASK_EXT_COLLISION] Буква '${ch}' в маске "${pat}" пересекается с расширениями (${TASK12_EXTENSIONS.join(', ')})`,
+          code: 'MASK_EXT_COLLISION',
+        });
+        t12MaskErrors++;
+      }
+    }
+  });
+};
+checkMaskList('TASK12_MASK_SINGLE_LETTERS', MASK_SINGLE_LETTERS, 1);
+checkMaskList('TASK12_MASK_LETTER_PAIRS', MASK_LETTER_PAIRS, 2);
+bankStatsList.push({
+  name: 'TASK12:MASKS (1 и 2 буквы)',
+  elements: MASK_SINGLE_LETTERS.length + MASK_LETTER_PAIRS.length,
+  errors: t12MaskErrors,
+  warnings: 0,
+});
+
+// 7.5 Словарные формы и типы условий
+let t12DictErrors = 0;
+const requiredFolderFormFields = ['nomSg', 'genSg', 'prepSg', 'inSg', 'nomPl', 'genPl', 'prepPl', 'inPl', 'possessiveSg'] as const;
+(['catalog', 'folder', 'subfolder'] as const).forEach(key => {
+  const forms = FOLDER_WORD_FORMS[key];
+  if (!forms) {
+    defects.push({ datasetId: 'TASK12_FOLDER_WORD_FORMS', location: key, message: `Отсутствует ключ ${key}`, code: 'MISSING_FIELD' });
+    t12DictErrors++;
+    return;
+  }
+  requiredFolderFormFields.forEach(field => {
+    const val = forms[field];
+    if (!val || val !== val.trim() || /\s{2,}/.test(val)) {
+      defects.push({
+        datasetId: 'TASK12_FOLDER_WORD_FORMS',
+        location: `${key}.${field}`,
+        message: `[INVALID_FORM] Некорректная форма "${val}"`,
+        code: 'INVALID_FORM',
+      });
+      t12DictErrors++;
+    }
+  });
+});
+
+if (QUESTION_OPENINGS.length < 3 || LOCATION_VERBS.length < 3) {
+  defects.push({
+    datasetId: 'TASK12_PHRASES',
+    location: 'counts',
+    message: '[BANK_TOO_SMALL] Ожидалось >= 3 вступлений и >= 3 глаголов',
+    code: 'BANK_TOO_SMALL',
+  });
+  t12DictErrors++;
+}
+
+const allCondTypes = new Set<string>();
+let t12TotalCondTypes = 0;
+([1, 2, 3] as const).forEach(lvl => {
+  const list = TASK12_CONDITION_TYPES[lvl];
+  if (!list || list.length === 0) {
+    defects.push({ datasetId: 'TASK12_CONDITION_TYPES', location: `L${lvl}`, message: 'Пустой список типов условий', code: 'EMPTY_BANK' });
+    t12DictErrors++;
+    return;
+  }
+  list.forEach(ct => {
+    t12TotalCondTypes++;
+    if (allCondTypes.has(ct)) {
+      defects.push({ datasetId: 'TASK12_CONDITION_TYPES', location: `L${lvl}`, message: `[DUP_ITEM] Дубль типа условия: "${ct}"`, code: 'DUP_ITEM' });
+      t12DictErrors++;
+    }
+    allCondTypes.add(ct);
+  });
+});
+
+if (TASK12_CONDITION_TYPES[2].includes('l2_genre_full')) {
+  defects.push({
+    datasetId: 'TASK12_CONDITION_TYPES',
+    location: 'L2',
+    message: '[FORBIDDEN_TYPE] Тип l2_genre_full должен быть исключён из Л2',
+    code: 'FORBIDDEN_TYPE',
+  });
+  t12DictErrors++;
+}
+
+if (MASK_LETTER_PAIRS.length < 10) {
+  defects.push({
+    datasetId: 'TASK12_MASK_LETTER_PAIRS',
+    location: 'count',
+    message: `[BANK_TOO_SMALL] Двухбуквенных масок (${MASK_LETTER_PAIRS.length}) < 10`,
+    code: 'BANK_TOO_SMALL',
+  });
+  t12DictErrors++;
+}
+
+if (
+  /Кбайт|килобайт|Кб/.test(TASK12_SIZE_QUERY_FORMAT.units.kb) ||
+  /Кбайт|килобайт|Кб/.test(TASK12_SIZE_QUERY_FORMAT.units.bytes) ||
+  /Кбайт|килобайт|Кб/.test(TASK12_SIZE_QUERY_FORMAT.units.mb) ||
+  /Кбайт|килобайт|Кб/.test(TASK12_SIZE_HINT_TEXT)
+) {
+  defects.push({
+    datasetId: 'TASK12_SIZE_QUERY_FORMAT',
+    location: 'units',
+    message: '[FORBIDDEN_UNIT] Слова «Кбайт», «килобайт», «Кб» не должны использоваться в запросе размера',
+    code: 'FORBIDDEN_UNIT',
+  });
+  t12DictErrors++;
+}
+
+const sampleQueries = [
+  {
+    got: TASK12_SIZE_QUERY_FORMAT.template(TASK12_SIZE_QUERY_FORMAT.operators.at_least, 1500, TASK12_SIZE_QUERY_FORMAT.units.bytes),
+    expected: 'размер:>=1500байт',
+  },
+  {
+    got: TASK12_SIZE_QUERY_FORMAT.template(TASK12_SIZE_QUERY_FORMAT.operators.more, 25000, TASK12_SIZE_QUERY_FORMAT.units.bytes),
+    expected: 'размер:>25000байт',
+  },
+  {
+    got: TASK12_SIZE_QUERY_FORMAT.template(TASK12_SIZE_QUERY_FORMAT.operators.at_least, 20, TASK12_SIZE_QUERY_FORMAT.units.kb),
+    expected: 'размер:>=20КБ',
+  },
+  {
+    got: TASK12_SIZE_QUERY_FORMAT.template(TASK12_SIZE_QUERY_FORMAT.operators.less, 60, TASK12_SIZE_QUERY_FORMAT.units.kb),
+    expected: 'размер:<60КБ',
+  },
+  {
+    got: TASK12_SIZE_QUERY_FORMAT.template(TASK12_SIZE_QUERY_FORMAT.operators.at_least, 1, TASK12_SIZE_QUERY_FORMAT.units.mb),
+    expected: 'размер:>=1МБ',
+  },
+];
+for (const sq of sampleQueries) {
+  if (sq.got !== sq.expected || /[\s\u00A0]/.test(sq.got)) {
+    defects.push({
+      datasetId: 'TASK12_SIZE_QUERY_FORMAT',
+      location: 'template',
+      message: `[INVALID_SIZE_QUERY_FORMAT] Ожидалось "${sq.expected}", получено "${sq.got}"`,
+      code: 'INVALID_SIZE_QUERY_FORMAT',
+    });
+    t12DictErrors++;
+  }
+}
+if (!TASK12_SIZE_HINT_TEXT.includes('размер:<=100КБ') || /\d[\s\u00A0]/.test(TASK12_SIZE_HINT_TEXT)) {
+  defects.push({
+    datasetId: 'TASK12_SIZE_HINT_TEXT',
+    location: 'hint',
+    message: `[INVALID_SIZE_HINT] Некорректная подсказка размера: "${TASK12_SIZE_HINT_TEXT}"`,
+    code: 'INVALID_SIZE_HINT',
+  });
+  t12DictErrors++;
+}
+
+if (typeof TASK12_RANGE_QUERY_ENABLED !== 'boolean') {
+  defects.push({
+    datasetId: 'TASK12_RANGE_QUERY_ENABLED',
+    location: 'const',
+    message: '[INVALID_RANGE_FLAG] TASK12_RANGE_QUERY_ENABLED должен быть boolean',
+    code: 'INVALID_RANGE_FLAG',
+  });
+  t12DictErrors++;
+}
+
+const sampleRangeQueries = [
+  {
+    got: TASK12_SIZE_QUERY_FORMAT.rangeTemplate(
+      TASK12_SIZE_QUERY_FORMAT.operators.more,
+      10,
+      TASK12_SIZE_QUERY_FORMAT.operators.less,
+      40,
+      TASK12_SIZE_QUERY_FORMAT.units.kb
+    ),
+    expected: 'размер:>10КБ <40КБ',
+  },
+  {
+    got: TASK12_SIZE_QUERY_FORMAT.rangeTemplate(
+      TASK12_SIZE_QUERY_FORMAT.operators.more,
+      10000,
+      TASK12_SIZE_QUERY_FORMAT.operators.less,
+      40000,
+      TASK12_SIZE_QUERY_FORMAT.units.bytes
+    ),
+    expected: 'размер:>10000байт <40000байт',
+  },
+  {
+    got: TASK12_SIZE_QUERY_FORMAT.rangeTemplate(
+      TASK12_SIZE_QUERY_FORMAT.operators.at_least,
+      10,
+      TASK12_SIZE_QUERY_FORMAT.operators.at_most,
+      40,
+      TASK12_SIZE_QUERY_FORMAT.units.kb
+    ),
+    expected: 'размер:>=10КБ <=40КБ',
+  },
+];
+for (const srq of sampleRangeQueries) {
+  if (srq.got !== srq.expected || /Кбайт|килобайт|Кб/.test(srq.got)) {
+    defects.push({
+      datasetId: 'TASK12_SIZE_QUERY_FORMAT',
+      location: 'rangeTemplate',
+      message: `[INVALID_SIZE_RANGE_QUERY] Ожидалось "${srq.expected}", получено "${srq.got}"`,
+      code: 'INVALID_SIZE_RANGE_QUERY',
+    });
+    t12DictErrors++;
+  }
+}
+
+bankStatsList.push({
+  name: 'TASK12:CONDITION_TYPES',
+  elements: t12TotalCondTypes,
+  errors: t12DictErrors,
+  warnings: 0,
+  task12ConditionTypes: `L1: ${TASK12_CONDITION_TYPES[1].length}, L2: ${TASK12_CONDITION_TYPES[2].length}, L3: ${TASK12_CONDITION_TYPES[3].length}`,
+});
+
+// ==========================================
 // Информационные списки
 // ==========================================
 
@@ -1351,20 +1971,20 @@ console.log(`\nВСЕГО дублирующихся расширений: ${cro
 console.log('======================================================');
 console.log('ИТОГОВАЯ СВОДКА ПО БАНКАМ ДАННЫХ:');
 console.log('======================================================');
-console.log('банк | элементов | ошибок | предупреждений');
-console.log('---|---|---|---');
+console.log('банк | элементов | ошибок | предупреждений | task12: типов условий на уровень');
+console.log('---|---|---|---|---');
 
 // Статистика по заданию 13 и заданию 11
 const task13TextsErrors = defects.filter(d => TASK13_TEXTS.some(t => t.id === d.datasetId)).length;
 const task13TablesErrors = defects.filter(d => TASK13_TABLES.some(t => t.id === d.datasetId)).length;
 
-console.log(`TASK13_TEXTS | ${TASK13_TEXTS.length} | ${task13TextsErrors} | 0`);
-console.log(`TASK13_TABLES | ${TASK13_TABLES.length} | ${task13TablesErrors} | 0`);
-console.log(`WORKS (Задание 11) | ${WORKS.length} | ${task11Errors.length} | ${task11Warnings.length}`);
+console.log(`TASK13_TEXTS | ${TASK13_TEXTS.length} | ${task13TextsErrors} | 0 | -`);
+console.log(`TASK13_TABLES | ${TASK13_TABLES.length} | ${task13TablesErrors} | 0 | -`);
+console.log(`WORKS (Задание 11) | ${WORKS.length} | ${task11Errors.length} | ${task11Warnings.length} | -`);
 
 // Все остальные банки
 bankStatsList.forEach(stat => {
-  console.log(`${stat.name} | ${stat.elements} | ${stat.errors} | ${stat.warnings}`);
+  console.log(`${stat.name} | ${stat.elements} | ${stat.errors} | ${stat.warnings} | ${stat.task12ConditionTypes ?? '-'}`);
 });
 console.log('======================================================\n');
 
@@ -1379,6 +1999,7 @@ if (defects.length > 0) {
   console.log(`  - Задание 13 текстов: ${TASK13_TEXTS.length}`);
   console.log(`  - Задание 13 таблиц: ${TASK13_TABLES.length}`);
   console.log(`  - Задание 11 произведений: ${WORKS.length}`);
+  console.log(`  - Задание 12 типов условий: L1=${TASK12_CONDITION_TYPES[1].length}, L2=${TASK12_CONDITION_TYPES[2].length}, L3=${TASK12_CONDITION_TYPES[3].length}`);
   console.log(`  - Дефектов не обнаружено.\n`);
   process.exit(0);
 }
