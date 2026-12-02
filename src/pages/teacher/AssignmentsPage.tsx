@@ -34,6 +34,10 @@ function getStatus(a: Assignment): 'active' | 'expired' | 'closed' {
   return 'active';
 }
 
+function getAssignmentType(a: Assignment): 'homework' | 'classwork' {
+  return a.assignment_type || 'homework';
+}
+
 export const AssignmentsPage: React.FC = () => {
   const navigate = useNavigate();
   const { assignments, loading, error, fetchAssignments, toggleAssignment, deleteAssignment } = useAssignments();
@@ -56,7 +60,7 @@ export const AssignmentsPage: React.FC = () => {
   const classOptions = buildClassFilterOptions(classes, assignments);
 
   const filteredAssignments = assignments
-    .filter((a) => (typeFilter === 'all' ? true : (a.assignment_type || 'homework') === typeFilter))
+    .filter((a) => (typeFilter === 'all' ? true : getAssignmentType(a) === typeFilter))
     .filter((a) => (classFilter === 'all' ? true : a.class_id === classFilter))
     .filter((a) => {
       if (statusFilter === 'all') return true;
@@ -173,6 +177,7 @@ export const AssignmentsPage: React.FC = () => {
               <thead>
                 <tr className="border-b border-theme-border text-theme-text-muted uppercase tracking-wider text-[11px]">
                   <th className="py-3 px-4 font-bold">Название</th>
+                  <th className="py-3 px-4 font-bold text-center">Тип</th>
                   <th className="py-3 px-4 font-bold">Класс</th>
                   <th className="py-3 px-4 font-bold">Срок</th>
                   <th className="py-3 px-4 font-bold text-center">Статус</th>
@@ -196,6 +201,17 @@ export const AssignmentsPage: React.FC = () => {
                         </span>
                       )}
                     </div>
+                  </td>
+                  <td className="py-3.5 px-4 text-center">
+                    {getAssignmentType(assignment) === 'classwork' ? (
+                      <span className="inline-block px-2.5 py-1 rounded-lg text-[11px] font-bold bg-teal-50 dark:bg-teal-950/50 text-teal-700 dark:text-teal-300 border border-teal-300 dark:border-teal-800 whitespace-nowrap">
+                        Классная
+                      </span>
+                    ) : (
+                      <span className="inline-block px-2.5 py-1 rounded-lg text-[11px] font-bold bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300 border border-blue-300 dark:border-blue-800 whitespace-nowrap">
+                        Домашняя
+                      </span>
+                    )}
                   </td>
                   <td className="py-3.5 px-4 text-theme-text-sec">
                     {assignment.class_name || '—'}

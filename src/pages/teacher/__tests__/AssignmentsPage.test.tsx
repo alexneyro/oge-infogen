@@ -224,4 +224,108 @@ describe('teacher AssignmentsPage — фильтр по классам', () => {
     expect(selectedRow.textContent).toContain('Выбранные ученики');
     expect(classRow.textContent).not.toContain('Выбранные ученики');
   });
+
+  it('показывает колонку «Тип» сразу после «Название» с цветными бейджами «Домашняя» и «Классная» и согласуется с фильтром', () => {
+    useAssignmentsMock.mockReturnValue({
+      assignments: [
+        {
+          id: 'a-hw',
+          class_id: 'c9a',
+          class_name: '9А',
+          title: 'Домашняя работа 1',
+          variant_seed: null,
+          set_config: null,
+          due_date: null,
+          max_attempts: null,
+          hide_review: false,
+          assignment_type: 'homework',
+          audience: 'class',
+          created_at: '2026-11-10T10:00:00Z',
+          is_active: true,
+        },
+        {
+          id: 'a-cw',
+          class_id: 'c9a',
+          class_name: '9А',
+          title: 'Классная работа 1',
+          variant_seed: null,
+          set_config: null,
+          due_date: null,
+          max_attempts: null,
+          hide_review: false,
+          assignment_type: 'classwork',
+          audience: 'class',
+          created_at: '2026-11-11T10:00:00Z',
+          is_active: true,
+        },
+        {
+          id: 'a-legacy',
+          class_id: 'c9a',
+          class_name: '9А',
+          title: 'Старое задание без типа',
+          variant_seed: null,
+          set_config: null,
+          due_date: null,
+          max_attempts: null,
+          hide_review: false,
+          assignment_type: undefined as unknown as 'homework',
+          audience: 'selected',
+          created_at: '2026-11-12T10:00:00Z',
+          is_active: true,
+        },
+      ],
+      loading: false,
+      error: null,
+      fetchAssignments: fetchAssignmentsMock,
+      toggleAssignment: toggleAssignmentMock,
+      deleteAssignment: deleteAssignmentMock,
+    });
+
+    const { container } = render(<AssignmentsPage />);
+
+    const table = container.querySelector('table')!;
+    expect(table.parentElement?.className).toContain('overflow-x-auto');
+
+    const headers = Array.from(table.querySelectorAll('thead th')).map((th) => th.textContent?.trim());
+    expect(headers).toEqual(['Название', 'Тип', 'Класс', 'Срок', 'Статус', 'Дата создания', 'Действия']);
+
+    const hwRow = screen.getByText('Домашняя работа 1').closest('tr')!;
+    const hwTypeCell = hwRow.querySelectorAll('td')[1];
+    const hwBadge = hwTypeCell.querySelector('span')!;
+    expect(hwBadge.textContent).toBe('Домашняя');
+    expect(hwBadge.className).toContain('px-2.5 py-1 rounded-lg text-[11px] font-bold');
+    expect(hwBadge.className).toContain('bg-blue-50');
+    expect(hwBadge.className).toContain('text-blue-700');
+    expect(hwBadge.className).toContain('border-blue-300');
+    expect(hwBadge.className).toContain('dark:bg-blue-950/50');
+    expect(hwBadge.className).toContain('dark:text-blue-300');
+    expect(hwBadge.className).toContain('dark:border-blue-800');
+
+    const cwRow = screen.getByText('Классная работа 1').closest('tr')!;
+    const cwTypeCell = cwRow.querySelectorAll('td')[1];
+    const cwBadge = cwTypeCell.querySelector('span')!;
+    expect(cwBadge.textContent).toBe('Классная');
+    expect(cwBadge.className).toContain('px-2.5 py-1 rounded-lg text-[11px] font-bold');
+    expect(cwBadge.className).toContain('bg-teal-50');
+    expect(cwBadge.className).toContain('text-teal-700');
+    expect(cwBadge.className).toContain('border-teal-300');
+    expect(cwBadge.className).toContain('dark:bg-teal-950/50');
+    expect(cwBadge.className).toContain('dark:text-teal-300');
+    expect(cwBadge.className).toContain('dark:border-teal-800');
+
+    const legacyRow = screen.getByText('Старое задание без типа').closest('tr')!;
+    const legacyTypeCell = legacyRow.querySelectorAll('td')[1];
+    expect(legacyTypeCell.textContent).toBe('Домашняя');
+    expect(legacyRow.textContent).toContain('Выбранные ученики');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Классные' }));
+    expect(screen.getByText('Классная работа 1')).toBeTruthy();
+    expect(screen.queryByText('Домашняя работа 1')).toBeNull();
+    expect(screen.queryByText('Старое задание без типа')).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Домашние' }));
+    expect(screen.queryByText('Классная работа 1')).toBeNull();
+    expect(screen.getByText('Домашняя работа 1')).toBeTruthy();
+    expect(screen.getByText('Старое задание без типа')).toBeTruthy();
+  });
 });
