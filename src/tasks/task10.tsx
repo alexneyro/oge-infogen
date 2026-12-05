@@ -174,7 +174,7 @@ const generateSumOrCountOfDigits = (rng?: RNG, forcedSubtype?: 'sum' | 'count') 
     const { sum, expression, details } = getSumOfDigits(toStr);
     correctAnswer = sum.toString();
 
-    statement = `Дано число ${fromStr} в системе счисления с основанием ${fromBase}. Запишите его в системе счисления с основанием ${toBase} и найдите сумму его цифр. В ответе укажите только число.`;
+    statement = `Дано число ${fromStr} в системе счисления с основанием ${fromBase}. Запишите его в системе счисления с основанием ${toBase} и найдите сумму его цифр. В ответе укажите только получившуюся сумму (число).`;
     shortHint = `Сначала переведите число ${fromStr} из основания ${fromBase} в систему счисления с основанием ${toBase}, а затем сложите все его цифры.` +
                 (toBase === 16 ? ` Обратите внимание, что в шестнадцатеричной системе буквы A–F при подсчёте суммы считаются как числа от 10 до 15.` : ``);
 
@@ -222,7 +222,7 @@ const generateSumOrCountOfDigits = (rng?: RNG, forcedSubtype?: 'sum' | 'count') 
     const count = toStr.split(targetDigit).length - 1;
     correctAnswer = count.toString();
 
-    statement = `Дано число ${fromStr} в системе счисления с основанием 10. Запишите его в двоичной системе счисления и определите, сколько в полученной записи ${digitName}. В ответе укажите только число.`;
+    statement = `Дано число ${fromStr} в системе счисления с основанием 10. Запишите его в двоичной системе счисления и определите, сколько в полученной записи ${digitName}. В ответе укажите только получившееся количество ${digitName} (число).`;
     shortHint = `Сначала переведите число ${fromStr} из десятичной системы счисления в двоичную (последовательным делением на 2), а затем посчитайте количество ${digitName} в полученной записи.`;
 
     let stepNum = 1;
@@ -478,7 +478,7 @@ const generateNonStandardBases = (rng?: RNG) => {
   if (!isSum) {
     // OPERATION A: Simple translate
     correctAnswer = toStr;
-    statement = `Переведите число ${fromStr} из системы счисления с основанием ${fromBase} в систему счисления с основанием ${toBase}. В ответе укажите только число.`;
+    statement = `Переведите число ${fromStr} из системы счисления с основанием ${fromBase} в систему счисления с основанием ${toBase}. В ответе укажите только полученное число, без указания системы счисления.`;
 
     if (fromBase === 10) {
       shortHint = `Чтобы перевести десятичное число ${fromStr} в систему счисления с основанием ${toBase}, вам нужно последовательно делить число на ${toBase} с остатком, записывая остатки от деления. Запись всех полученных остатков в обратном порядке — снизу вверх даст искомое число.`;
@@ -505,7 +505,7 @@ const generateNonStandardBases = (rng?: RNG) => {
     const { sum, expression, details } = getSumOfDigitsLocal(toStr, toBase);
     correctAnswer = sum.toString();
 
-    statement = `Дано число ${fromStr} в системе счисления с основанием ${fromBase}. Запишите его в системе счисления с основанием ${toBase} и найдите сумму его цифр. В ответе укажите только число.`;
+    statement = `Дано число ${fromStr} в системе счисления с основанием ${fromBase}. Запишите его в системе счисления с основанием ${toBase} и найдите сумму его цифр. В ответе укажите только получившуюся сумму (число).`;
 
     if (toBase > 10) {
       shortHint = `Сначала переведите число ${fromStr} из основания ${fromBase} в систему счисления с основанием ${toBase}, а затем сложите все его цифры.` +
@@ -589,7 +589,7 @@ const generateFindBase = (rng?: RNG) => {
   const dig1 = parseInt(N[0], 10);
   const dig2 = parseInt(N[1], 10);
 
-  const statement = `В некоторой системе счисления с основанием x число записывается как ${N}, а его значение в десятичной системе равно ${M}. Найдите основание x. В ответе укажите только число.`;
+  const statement = `В некоторой системе счисления с основанием x число записывается как ${N}, а его значение в десятичной системе равно ${M}. Найдите основание x. В ответе укажите только значение x (число).`;
 
   const shortHint = `Запишите число по разрядам, где каждая цифра умножается на основание в степени её позиции, и подберите основание, дающее нужное значение.`;
 
@@ -690,7 +690,7 @@ const generateAnyToAnyTranslation = (rng?: RNG) => {
   const fromStr = decimalValue.toString(fromBase).toUpperCase();
   const toStr = decimalValue.toString(toBase).toUpperCase();
 
-  const statement = `Переведите число ${fromStr} из системы счисления с основанием ${fromBase} в систему счисления с основанием ${toBase}. В ответе укажите только число.`;
+  const statement = `Переведите число ${fromStr} из системы счисления с основанием ${fromBase} в систему счисления с основанием ${toBase}. В ответе укажите только полученное число, без указания системы счисления.`;
 
   let shortHint = '';
   if (fromBase === 10) {
@@ -787,7 +787,7 @@ export const task10: TaskModule = {
       const fromStr = decimalValue.toString(fromBase).toUpperCase();
       const toStr = decimalValue.toString(toBase).toUpperCase();
 
-      const statement = `Дано число ${fromStr}, записанное в системе счисления с основанием ${fromBase}. Запишите это число в системе счисления с основанием ${toBase}. В ответе укажите только число, без указания системы счисления.`;
+      const statement = `Дано число ${fromStr}, записанное в системе счисления с основанием ${fromBase}. Запишите это число в системе счисления с основанием ${toBase}. В ответе укажите только полученное число, без указания системы счисления.`;
 
       // Short thought-guiding hint before submission (Краткая наводка)
       let shortHint = '';
