@@ -27,6 +27,7 @@ import {
 import { teacherSetSessionScore } from '../../lib/sessions';
 import {
   buildReviewEntriesFromAnswers,
+  formatAnswerForReview,
   getUnscoredTasksNote,
   type ReviewEntry,
 } from '../../utils/sessionAnswers';
@@ -678,7 +679,7 @@ export const AssignmentDetailPage: React.FC = () => {
           onClick={() => setReviewSession(null)}
         >
           <div
-            className="bg-theme-bg rounded-2xl shadow-2xl w-full max-w-2xl max-h-[85vh] overflow-y-auto border border-theme-border"
+            className="bg-theme-bg rounded-2xl shadow-2xl w-full max-w-5xl max-h-[90vh] overflow-y-auto border border-theme-border"
             onClick={e => e.stopPropagation()}
           >
             <div className="flex items-center justify-between p-5 border-b border-theme-border sticky top-0 bg-theme-bg z-10">
@@ -727,50 +728,71 @@ export const AssignmentDetailPage: React.FC = () => {
                   <tr className="border-b border-theme-border text-theme-text-sec text-left">
                     <th className="py-2 pr-3 font-semibold">№</th>
                     <th className="py-2 pr-3 font-semibold">Задание</th>
-                    <th className="py-2 pr-3 font-semibold">Ответ ученика</th>
+                    <th className="py-2 pr-3 font-semibold min-w-[14rem]">Ответ ученика</th>
                     <th className="py-2 pr-3 font-semibold">Правильный</th>
                     <th className="py-2 font-semibold">Балл</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {reviewSession.entries.map(entry => (
-                    <tr key={entry.position} className="border-b border-theme-border/50 hover:bg-theme-card/50 transition-colors">
-                      <td className="py-2.5 pr-3 font-mono text-theme-text-sec">{entry.position}</td>
-                      <td className="py-2.5 pr-3 text-theme-text">
-                        {entry.taskId > 0 ? `ОГЭ ${entry.taskId}` : '—'}
-                      </td>
-                      <td className="py-2.5 pr-3 font-mono">
-                        <span className={
-                          entry.correct === true
-                            ? 'text-green-600 dark:text-green-400'
-                            : entry.userAnswer
-                              ? (entry.correct === false ? 'text-red-500 dark:text-red-400' : 'text-theme-text')
-                              : 'text-theme-text-muted italic'
-                        }>
-                          {entry.userAnswer || 'нет ответа'}
-                        </span>
-                      </td>
-                      <td className="py-2.5 pr-3 font-mono text-theme-text-sec">{entry.expectedDisplay}</td>
-                      <td className="py-2.5">
-                        <div className="flex items-center gap-1">
-                          {entry.correct === true ? (
-                            <CheckCircle2 size={14} className="text-green-500 shrink-0" />
-                          ) : entry.correct === false ? (
-                            <XCircle size={14} className="text-red-400 shrink-0" />
+                  {reviewSession.entries.map(entry => {
+                    const formatted = formatAnswerForReview(entry.taskId, entry.userAnswer);
+                    const answerColorClass =
+                      entry.correct === true
+                        ? 'text-green-600 dark:text-green-400'
+                        : formatted.text
+                          ? (entry.correct === false ? 'text-red-500 dark:text-red-400' : 'text-theme-text')
+                          : 'text-theme-text-muted italic';
+
+                    return (
+                      <tr key={entry.position} className="border-b border-theme-border/50 hover:bg-theme-card/50 transition-colors">
+                        <td className="py-2.5 pr-3 font-mono text-theme-text-sec">{entry.position}</td>
+                        <td className="py-2.5 pr-3 text-theme-text">
+                          {entry.taskId > 0 ? `ОГЭ ${entry.taskId}` : '—'}
+                        </td>
+                        <td className="py-2.5 pr-3 font-mono min-w-[14rem] break-words">
+                          {formatted.isCode ? (
+                            formatted.text ? (
+                              <div>
+                                <pre className={`font-mono text-xs whitespace-pre-wrap break-words max-h-40 overflow-y-auto ${answerColorClass}`}>
+                                  {formatted.text}
+                                </pre>
+                                {formatted.meta && (
+                                  <div className="text-[11px] text-theme-text-muted mt-1 font-sans">
+                                    {formatted.meta}
+                                  </div>
+                                )}
+                              </div>
+                            ) : (
+                              <span className="text-theme-text-muted italic">нет ответа</span>
+                            )
                           ) : (
-                            <Minus size={14} className="text-theme-text-muted shrink-0" />
+                            <span className={answerColorClass}>
+                              {formatted.text || 'нет ответа'}
+                            </span>
                           )}
-                          <span className="text-theme-text font-mono text-xs">
-                            {entry.score !== null && entry.maxScore !== null
-                              ? `${entry.score}/${entry.maxScore}`
-                              : entry.maxScore !== null
-                                ? `—/${entry.maxScore}`
-                                : '—'}
-                          </span>
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
+                        </td>
+                        <td className="py-2.5 pr-3 font-mono text-theme-text-sec">{entry.expectedDisplay}</td>
+                        <td className="py-2.5 whitespace-nowrap">
+                          <div className="flex items-center gap-1">
+                            {entry.correct === true ? (
+                              <CheckCircle2 size={14} className="text-green-500 shrink-0" />
+                            ) : entry.correct === false ? (
+                              <XCircle size={14} className="text-red-400 shrink-0" />
+                            ) : (
+                              <Minus size={14} className="text-theme-text-muted shrink-0" />
+                            )}
+                            <span className="text-theme-text font-mono text-xs">
+                              {entry.score !== null && entry.maxScore !== null
+                                ? `${entry.score}/${entry.maxScore}`
+                                : entry.maxScore !== null
+                                  ? `—/${entry.maxScore}`
+                                  : '—'}
+                            </span>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>

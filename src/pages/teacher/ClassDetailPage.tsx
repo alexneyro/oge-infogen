@@ -15,15 +15,22 @@ import {
   Plus,
   Download,
   Pencil,
+  Clock,
 } from 'lucide-react';
 import { useClasses } from '../../hooks/useClasses';
-import { useAssignments } from '../../hooks/useAssignments';
+import { useAssignments, type Assignment } from '../../hooks/useAssignments';
 import { supabase } from '../../lib/supabase';
 import { ClassAnalytics } from '../../components/ClassAnalytics';
 import { ClassExportModal } from '../../components/teacher/ClassExportModal';
 import { RenameClassModal } from '../../components/RenameClassModal';
+import { ExtendAssignmentModal } from '../../components/teacher/ExtendAssignmentModal';
 import { pluralRu } from '../../utils/pluralize';
 import { formatDueDateMsk } from '../../utils/dueDate';
+import {
+  getAssignmentRowAction,
+  getAssignmentStatus,
+  getAssignmentType,
+} from '../../utils/assignmentUi';
 
 export const ClassDetailPage: React.FC = () => {
   const { classId } = useParams<{ classId: string }>();
@@ -51,23 +58,18 @@ export const ClassDetailPage: React.FC = () => {
   const [showExportModal, setShowExportModal] = useState(false);
   const [isRenameOpen, setIsRenameOpen] = useState(false);
 
-  const { assignments, fetchAssignments, toggleAssignment, deleteAssignment } = useAssignments();
+  const { assignments, fetchAssignments, toggleAssignment, extendAssignment, deleteAssignment } = useAssignments();
   const [confirmAssignmentModal, setConfirmAssignmentModal] = useState<{
     type: 'toggle' | 'delete';
     assignmentId: string;
     newValue?: boolean;
     title: string;
   } | null>(null);
+  const [extendTarget, setExtendTarget] = useState<Assignment | null>(null);
 
   useEffect(() => {
     if (activeTab === 'assignments') fetchAssignments();
   }, [activeTab, fetchAssignments]);
-
-  function getStatus(a: { is_active: boolean; due_date: string | null }) {
-    if (!a.is_active) return 'closed';
-    if (a.due_date && new Date() > new Date(a.due_date)) return 'expired';
-    return 'active';
-  }
 
   const activeClass = classes.find((c) => c.id === classId);
   const classAssignments = assignments.filter((a) => a.class_id === classId);
@@ -473,15 +475,16 @@ export const ClassDetailPage: React.FC = () => {
                 <thead>
                   <tr className="border-b border-theme-border text-theme-text-muted uppercase tracking-wider text-[11px]">
                     <th className="py-3 px-4 font-bold">Название</th>
-                    <th className="py-3 px-4 font-bold">Тип</th>
+                    <th className="py-3 px-4 font-bold text-center">Тип</th>
                     <th className="py-3 px-4 font-bold">Срок (МСК)</th>
                     <th className="py-3 px-4 font-bold text-center">Статус</th>
-                    <th className="py-3 px-4 font-bold">Действия</th>
+                    <th className="py-3 pl-4 pr-[60px] font-bold text-center">Действия</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-theme-border/60">
                   {classAssignments.map((assignment) => {
-                    const status = getStatus(assignment);
+                    const status = getAssignmentStatus(assignment);
+                    const action = getAssignmentRowAction(assignment);
                     return (
                       <tr
                         key={assignment.id}
@@ -491,10 +494,18 @@ export const ClassDetailPage: React.FC = () => {
                         <td className="py-3.5 px-4 font-semibold text-theme-text">
                           {assignment.title}
                         </td>
-                        <td className="py-3.5 px-4 text-theme-text-sec">
-                          {assignment.assignment_type === 'classwork' ? 'Классная' : 'ДЗ'}
+                        <td className="py-3.5 px-4 text-center">
+                          {getAssignmentType(assignment) === 'classwork' ? (
+                            <span className="inline-block px-2.5 py-1 rounded-lg text-[11px] font-bold bg-teal-50 dark:bg-teal-950/50 text-teal-700 dark:text-teal-300 border border-teal-300 dark:border-teal-800 whitespace-nowrap">
+                              Классная
+                            </span>
+                          ) : (
+                            <span className="inline-block px-2.5 py-1 rounded-lg text-[11px] font-bold bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300 border border-blue-300 dark:border-blue-800 whitespace-nowrap">
+                              Домашняя
+                            </span>
+                          )}
                         </td>
-                        <td className="py-3.5 px-4 text-theme-text-sec">
+                        <td className="py-3.5 px-4 text-theme-text-sec whitespace-nowrap tabular-nums">
                           {formatDueDateMsk(assignment.due_date, { withPrefix: false })}
                         </td>
                         <td className="py-3.5 px-4 text-center">
@@ -514,42 +525,79 @@ export const ClassDetailPage: React.FC = () => {
                             </span>
                           )}
                         </td>
-                        <td className="py-3.5 px-4" onClick={(e) => e.stopPropagation()}>
-                          <div className="flex items-center gap-2">
+                        <td className="py-3.5 px-4 text-center" onClick={(e) => e.stopPropagation()}>
+                          <div className="flex items-center justify-center gap-2">
+                            {action === 'expired_dash' ? (
+                              <span
+                                className="inline-flex items-center justify-center w-28 text-center text-theme-text-muted"
+                                title="Срок классной работы вышел. Чтобы повторить, выдайте новую"
+                              >
+                                —
+                              </span>
+                            ) : action === 'open' ? (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setConfirmAssignmentModal({
+                                    type: 'toggle',
+                                    assignmentId: assignment.id,
+                                    newValue: true,
+                                    title: assignment.title,
+                                  });
+                                }}
+                                className="w-28 justify-center flex items-center gap-1 px-2.5 py-1 rounded-lg border border-theme-border bg-theme-bg hover:bg-emerald-50 dark:hover:bg-emerald-950/30 text-emerald-600 dark:text-emerald-400 text-xs font-medium transition-colors cursor-pointer"
+                                title="Открыть задание"
+                              >
+                                <ToggleRight size={14} />
+                                <span>Открыть</span>
+                              </button>
+                            ) : action === 'close' ? (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setConfirmAssignmentModal({
+                                    type: 'toggle',
+                                    assignmentId: assignment.id,
+                                    newValue: false,
+                                    title: assignment.title,
+                                  });
+                                }}
+                                className="w-28 justify-center flex items-center gap-1 px-2.5 py-1 rounded-lg border border-theme-border bg-theme-bg hover:bg-theme-border/40 text-theme-text-sec text-xs font-medium transition-colors cursor-pointer"
+                                title="Закрыть задание"
+                              >
+                                <ToggleLeft size={14} />
+                                <span>Закрыть</span>
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setExtendTarget(assignment);
+                                }}
+                                className="w-28 justify-center flex items-center gap-1 px-2.5 py-1 rounded-lg border border-theme-border bg-theme-bg hover:bg-blue-50 dark:hover:bg-blue-950/30 text-blue-600 dark:text-blue-400 text-xs font-medium transition-colors cursor-pointer"
+                                title={status === 'closed' ? 'Открыть и продлить задание' : 'Продлить срок'}
+                              >
+                                <Clock size={14} />
+                                <span>Продлить</span>
+                              </button>
+                            )}
                             <button
                               type="button"
-                              onClick={() =>
-                                setConfirmAssignmentModal({
-                                  type: 'toggle',
-                                  assignmentId: assignment.id,
-                                  newValue: !assignment.is_active,
-                                  title: assignment.title,
-                                })
-                              }
-                              className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold border border-theme-border bg-theme-bg text-theme-text-sec hover:text-theme-text transition-colors cursor-pointer"
-                            >
-                              {assignment.is_active ? (
-                                <>
-                                  <ToggleLeft size={13} /> Закрыть
-                                </>
-                              ) : (
-                                <>
-                                  <ToggleRight size={13} /> Открыть
-                                </>
-                              )}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() =>
+                              onClick={(e) => {
+                                e.stopPropagation();
                                 setConfirmAssignmentModal({
                                   type: 'delete',
                                   assignmentId: assignment.id,
                                   title: assignment.title,
-                                })
-                              }
-                              className="p-1.5 rounded-lg border border-red-300 dark:border-red-800 text-red-500 hover:bg-red-50 dark:hover:bg-red-950/30 transition-colors cursor-pointer"
+                                });
+                              }}
+                              className="w-9 h-9 flex items-center justify-center shrink-0 rounded-lg border border-red-200 dark:border-red-900/50 bg-red-50/50 dark:bg-red-950/30 hover:bg-red-100 dark:hover:bg-red-900/50 text-red-600 dark:text-red-400 transition-colors cursor-pointer"
+                              title="Удалить задание"
                             >
-                              <Trash2 size={13} />
+                              <Trash2 size={14} />
                             </button>
                           </div>
                         </td>
@@ -687,6 +735,12 @@ export const ClassDetailPage: React.FC = () => {
           </div>
         </div>
       )}
+      <ExtendAssignmentModal
+        assignment={extendTarget}
+        onClose={() => setExtendTarget(null)}
+        extendAssignment={extendAssignment}
+        toggleAssignment={toggleAssignment}
+      />
       <ClassExportModal
         isOpen={showExportModal}
         onClose={() => setShowExportModal(false)}

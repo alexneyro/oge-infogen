@@ -6,6 +6,8 @@ import {
   buildDraftAnswersMap,
   buildReviewEntriesFromAnswers,
   extractUserAnswersMap,
+  formatAnswerForExport,
+  formatAnswerForReview,
   getUnscoredTasksNote,
   hasNonEmptyAnswers,
 } from '../sessionAnswers';
@@ -94,6 +96,76 @@ describe('sessionAnswers', () => {
       userAnswer: '',
       score: null,
     });
+  });
+
+  it('formatAnswerForReview разбирает № 16 (python auto, self, score -1, пустой код) и не меняет обычные ответы', () => {
+    const pyAuto = formatAnswerForReview(
+      16,
+      encodeUserAnswer16(1, 2, 'auto', 'python', 'n = int(input())\nprint(n)')
+    );
+    expect(pyAuto).toEqual({
+      text: 'n = int(input())\nprint(n)',
+      meta: 'Python · автопроверка 1/2',
+      isCode: true,
+    });
+
+    const pasSelf = formatAnswerForReview(
+      16,
+      encodeUserAnswer16(2, 2, 'self', 'pascal', 'begin\nend.')
+    );
+    expect(pasSelf).toEqual({
+      text: 'begin\nend.',
+      meta: 'Паскаль · самооценка ученика 2/2',
+      isCode: true,
+    });
+
+    const cppUnchecked = formatAnswerForReview(
+      16,
+      encodeUserAnswer16(-1, 2, 'self', 'cpp', 'int main() {}')
+    );
+    expect(cppUnchecked).toEqual({
+      text: 'int main() {}',
+      meta: 'С++ · не проверено',
+      isCode: true,
+    });
+
+    const emptyCode = formatAnswerForReview(
+      16,
+      encodeUserAnswer16(0, 2, 'auto', 'python', '   \n  ')
+    );
+    expect(emptyCode.text).toBe('');
+    expect(emptyCode.isCode).toBe(true);
+
+    const regular = formatAnswerForReview(1, '42');
+    expect(regular).toEqual({
+      text: '42',
+      meta: null,
+      isCode: false,
+    });
+  });
+
+  it('formatAnswerForExport извлекает только код № 16 с сохранением отступов/табов/пустых строк, не меняет № 14 и обрезает свыше 30000 символов', () => {
+    const codeWithCRLF =
+      'def solve():\r\n    x = 1\r\n        y = x + 1\r\n\r\n\treturn y\r\n';
+    const expectedCode = 'def solve():\n    x = 1\n        y = x + 1\n\n\treturn y';
+    const raw16 = encodeUserAnswer16(2, 2, 'auto', 'python', codeWithCRLF);
+
+    expect(formatAnswerForExport(16, raw16)).toBe(expectedCode);
+    // Определяется также по маркеру @@CODE@@ при неизвестном taskId
+    expect(formatAnswerForExport(0, raw16)).toBe(expectedCode);
+
+    // № 14 и обычные ответы не изменяются
+    expect(formatAnswerForExport(14, '12|34|1')).toBe('12|34|1');
+    expect(formatAnswerForExport(1, '42')).toBe('42');
+
+    // Длинный код обрезается до <= 30000 с припиской «… (обрезано)»
+    const hugeCode = 'x = 1\n'.repeat(6000); // > 30000 символов
+    const exportedHuge = formatAnswerForExport(
+      16,
+      encodeUserAnswer16(0, 2, 'auto', 'python', hugeCode)
+    );
+    expect(exportedHuge.length).toBeLessThanOrEqual(30000);
+    expect(exportedHuge.endsWith('… (обрезано)')).toBe(true);
   });
 });
 

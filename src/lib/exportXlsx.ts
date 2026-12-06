@@ -142,6 +142,9 @@ export type StyledCell =
       fill?: StyledFillColor;
       bold?: boolean;
       numFmt?: string;
+      wrapText?: boolean;
+      vertical?: 'top' | 'middle' | 'bottom';
+      fontName?: string;
     };
 
 export interface StyledSheet {
@@ -160,11 +163,16 @@ const STYLED_FILL_ARGB: Record<StyledFillColor, string> = {
   gray: 'FFE7E6E6',
 };
 
+const MAX_MULTILINE_ROW_HEIGHT = 300;
+
 function unwrapStyledCell(cell: StyledCell): {
   value: string | number | Date | null;
   fill?: StyledFillColor;
   bold?: boolean;
   numFmt?: string;
+  wrapText?: boolean;
+  vertical?: 'top' | 'middle' | 'bottom';
+  fontName?: string;
 } {
   if (cell instanceof Date) {
     return { value: cell };
@@ -175,6 +183,9 @@ function unwrapStyledCell(cell: StyledCell): {
       fill: cell.fill,
       bold: cell.bold,
       numFmt: cell.numFmt,
+      wrapText: cell.wrapText,
+      vertical: cell.vertical,
+      fontName: cell.fontName,
     };
   }
   return { value: cell ?? null };
@@ -217,10 +228,28 @@ export async function buildStyledWorkbookBuffer(sheets: StyledSheet[]): Promise<
     for (const rowCells of sheet.rows) {
       const rawValues = rowCells.map((cell) => unwrapStyledCell(cell).value);
       const row = ws.addRow(rawValues);
+      let maxLines = 1;
 
       rowCells.forEach((cellDef, idx) => {
         const parsed = unwrapStyledCell(cellDef);
-        if (!parsed.fill && !parsed.bold && !parsed.numFmt && !sheet.wrapData) return;
+        const hasNewline = typeof parsed.value === 'string' && parsed.value.includes('\n');
+        if (hasNewline) {
+          const lineCount = (parsed.value as string).split('\n').length;
+          if (lineCount > maxLines) maxLines = lineCount;
+        }
+
+        if (
+          !parsed.fill &&
+          !parsed.bold &&
+          !parsed.numFmt &&
+          !sheet.wrapData &&
+          !parsed.wrapText &&
+          !parsed.vertical &&
+          !parsed.fontName &&
+          !hasNewline
+        ) {
+          return;
+        }
 
         const cell = row.getCell(idx + 1);
         if (parsed.fill) {
@@ -230,19 +259,27 @@ export async function buildStyledWorkbookBuffer(sheets: StyledSheet[]): Promise<
             fgColor: { argb: STYLED_FILL_ARGB[parsed.fill] },
           };
         }
-        if (parsed.fill || parsed.bold) {
+        if (parsed.fill || parsed.bold || parsed.fontName) {
           cell.font = {
             color: { argb: 'FF000000' },
             ...(parsed.bold ? { bold: true } : {}),
+            ...(parsed.fontName ? { name: parsed.fontName } : {}),
           };
         }
         if (parsed.numFmt) {
           cell.numFmt = parsed.numFmt;
         }
-        if (sheet.wrapData) {
-          cell.alignment = { wrapText: true, vertical: 'top' };
+        if (sheet.wrapData || parsed.wrapText || parsed.vertical || hasNewline) {
+          cell.alignment = {
+            wrapText: parsed.wrapText ?? (Boolean(sheet.wrapData) || hasNewline),
+            vertical: parsed.vertical ?? 'top',
+          };
         }
       });
+
+      if (maxLines > 1) {
+        row.height = Math.min(MAX_MULTILINE_ROW_HEIGHT, Math.max(24, maxLines * 15 + 6));
+      }
     }
 
     if (sheet.headers.length > 0) {

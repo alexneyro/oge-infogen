@@ -6,6 +6,7 @@ import { getSessionCategory, HistoryCategory } from '../../utils/sessionCategory
 import { exportStyledWorkbook, StyledCell, StyledSheet, fetchAllPages, mskDateTimeCell } from '../../lib/exportXlsx';
 import { buildCredentialsSheet, buildStudentsSheet } from '../../utils/classExport';
 import { decodeSetShort, buildSet } from '../../set';
+import { formatAnswerForExport } from '../../utils/sessionAnswers';
 
 interface ClassExportModalProps {
   isOpen: boolean;
@@ -431,12 +432,22 @@ export const ClassExportModal: React.FC<ClassExportModalProps> = ({
                 : Number.isFinite(Number(entry.taskId)) && String(entry.taskId).trim() !== ''
                   ? Number(entry.taskId)
                   : String(entry.taskId || '—');
-            const answerText =
-              entry.answer !== undefined &&
-              entry.answer !== null &&
-              String(entry.answer) !== ''
-                ? String(entry.answer)
-                : '—';
+            const rawAnswerStr =
+              entry.answer !== undefined && entry.answer !== null ? String(entry.answer) : '';
+            const numericTaskId = typeof taskIdNum === 'number' ? taskIdNum : 0;
+            const isTask16Code = numericTaskId === 16 || rawAnswerStr.includes('@@CODE@@');
+            const formattedAnswer = formatAnswerForExport(numericTaskId, entry.answer);
+            const answerCell: StyledCell =
+              formattedAnswer.trim() === ''
+                ? '—'
+                : isTask16Code
+                  ? {
+                      v: formattedAnswer,
+                      fontName: 'Consolas',
+                      wrapText: true,
+                      vertical: 'top',
+                    }
+                  : formattedAnswer;
 
             const correctCell =
               typeof entry.correct === 'boolean' ? (entry.correct ? 1 : 0) : null;
@@ -449,7 +460,7 @@ export const ClassExportModal: React.FC<ClassExportModalProps> = ({
               title,
               posNum,
               taskIdNum,
-              answerText,
+              answerCell,
               correctCell,
               typeof entry.score === 'number' ? entry.score : null,
               typeof entry.maxScore === 'number' ? entry.maxScore : null,

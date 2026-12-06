@@ -24,6 +24,64 @@ export interface ReviewEntry {
   taskData: unknown;
 }
 
+export interface FormattedReviewAnswer {
+  text: string;
+  meta: string | null;
+  isCode: boolean;
+}
+
+const LANG_LABELS_16: Record<string, string> = {
+  python: 'Python',
+  pascal: 'Паскаль',
+  cpp: 'С++',
+};
+
+export function formatAnswerForReview(
+  taskId: number,
+  raw: string
+): FormattedReviewAnswer {
+  const value = typeof raw === 'string' ? raw : String(raw ?? '');
+  if (taskId === 16 || value.includes('@@CODE@@')) {
+    const parsed = parseUserAnswer16(value);
+    const text = parsed.code.trim() === '' ? '' : parsed.code;
+    const langKey = (parsed.lang || 'python').toLowerCase();
+    const langLabel = LANG_LABELS_16[langKey] ?? (parsed.lang || 'Python');
+    const statusLabel =
+      parsed.score >= 0
+        ? parsed.source === 'self'
+          ? `самооценка ученика ${parsed.score}/${parsed.maxScore}`
+          : `автопроверка ${parsed.score}/${parsed.maxScore}`
+        : 'не проверено';
+    return {
+      text,
+      meta: `${langLabel} · ${statusLabel}`,
+      isCode: true,
+    };
+  }
+  return {
+    text: value,
+    meta: null,
+    isCode: false,
+  };
+}
+
+const MAX_EXPORT_CELL_CHARS = 30000;
+const EXPORT_TRUNCATE_SUFFIX = '… (обрезано)';
+
+export function formatAnswerForExport(taskId: number, raw: unknown): string {
+  if (raw === undefined || raw === null) return '';
+  const value = typeof raw === 'string' ? raw : String(raw);
+  const result =
+    taskId === 16 || value.includes('@@CODE@@')
+      ? parseUserAnswer16(value).code.replace(/\r\n/g, '\n').trimEnd()
+      : value;
+
+  if (result.length > MAX_EXPORT_CELL_CHARS) {
+    return `${result.slice(0, MAX_EXPORT_CELL_CHARS - EXPORT_TRUNCATE_SUFFIX.length)}${EXPORT_TRUNCATE_SUFFIX}`;
+  }
+  return result;
+}
+
 export function isMeaningfulAnswer(raw: unknown, taskId?: number): boolean {
   if (raw === undefined || raw === null) return false;
   const str = String(raw);

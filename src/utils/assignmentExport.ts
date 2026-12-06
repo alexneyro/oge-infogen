@@ -1,5 +1,6 @@
 import { StyledCell, StyledFillColor, StyledSheet, mskDateTimeCell } from '../lib/exportXlsx';
 import { getTaskById } from '../tasks';
+import { formatAnswerForExport } from './sessionAnswers';
 
 export interface AssignmentExportEntry {
   position: number;
@@ -209,17 +210,25 @@ export function buildAssignmentSheets(input: BuildAssignmentSheetsInput): Styled
       resultPosCells.push({ v: itemScore, fill: scoreFill });
 
       // Лист «Ответы»: текст ответа и заливка
+      const isTask16Code = entry.taskId === 16 || answerStr.includes('@@CODE@@');
+      const exportAnswer = formatAnswerForExport(entry.taskId, rawAnswer ?? '');
+      const isEmptyExportAnswer = exportAnswer.trim() === '';
+      const codeStyle = isTask16Code
+        ? { fontName: 'Consolas', wrapText: true, vertical: 'top' as const }
+        : {};
+
       if (itemScore > 0 && itemScore < itemMax) {
-        answerPosCells.push({
-          v: isEmptyAnswer ? null : answerStr,
-          fill: 'yellow',
-        });
-      } else if (isEmptyAnswer) {
+        answerPosCells.push(
+          isEmptyExportAnswer
+            ? { v: null, fill: 'yellow' }
+            : { v: exportAnswer, fill: 'yellow', ...codeStyle }
+        );
+      } else if (isEmptyExportAnswer) {
         answerPosCells.push({ v: null, fill: 'gray' });
       } else if (ans?.correct === true || itemScore >= itemMax) {
-        answerPosCells.push({ v: answerStr, fill: 'green' });
+        answerPosCells.push({ v: exportAnswer, fill: 'green', ...codeStyle });
       } else {
-        answerPosCells.push({ v: answerStr, fill: 'red' });
+        answerPosCells.push({ v: exportAnswer, fill: 'red', ...codeStyle });
       }
     }
 

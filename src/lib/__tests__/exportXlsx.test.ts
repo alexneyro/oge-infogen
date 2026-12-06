@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import ExcelJS from 'exceljs';
+import JSZip from 'jszip';
 import { buildStyledWorkbookBuffer, mskDateTimeCell, StyledSheet } from '../exportXlsx';
 
 describe('buildStyledWorkbookBuffer (exceljs)', () => {
@@ -230,5 +231,41 @@ describe('buildStyledWorkbookBuffer (exceljs)', () => {
     expect(invalidCell.value).toBe('—');
     expect(ws.getColumn(1).width).toBe(19);
     expect(ws.getColumn(2).width).toBe(19);
+  });
+
+  it('сохраняет многострочный код с отступами, табами и пустыми строками в xlsx (xml:space="preserve", Consolas, wrapText, vertical top, row.height)', async () => {
+    const code = 'for i in range(3):\n    if i > 0:\n        print(i)\n\n\tprint("done")';
+    const sheets: StyledSheet[] = [
+      {
+        name: 'Ответы',
+        headers: ['Ученик', 'Ответ'],
+        rows: [
+          [
+            'Иванов Иван',
+            { v: code, fill: 'green', fontName: 'Consolas', wrapText: true, vertical: 'top' },
+          ],
+        ],
+      },
+    ];
+
+    const buffer = await buildStyledWorkbookBuffer(sheets);
+
+    const zip = await JSZip.loadAsync(buffer);
+    const sharedStringsXml = await zip.file('xl/sharedStrings.xml')?.async('string');
+    expect(sharedStringsXml).toBeDefined();
+    expect(sharedStringsXml).toContain('xml:space="preserve"');
+
+    const workbook = new ExcelJS.Workbook();
+    await workbook.xlsx.load(buffer);
+    const ws = workbook.worksheets[0];
+    const row = ws.getRow(2);
+    const codeCell = row.getCell(2);
+
+    expect(codeCell.value).toBe(code);
+    expect(codeCell.font?.name).toBe('Consolas');
+    expect(codeCell.alignment?.wrapText).toBe(true);
+    expect(codeCell.alignment?.vertical).toBe('top');
+    expect(row.height).toBeGreaterThan(15);
+    expect(row.height).toBeLessThanOrEqual(300);
   });
 });
