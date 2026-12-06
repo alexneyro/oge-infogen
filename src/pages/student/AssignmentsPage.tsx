@@ -26,18 +26,7 @@ import {
   type ReviewEntry,
 } from '../../utils/sessionAnswers';
 import { scoreSessionFromAnswers } from '../../utils/sessionScoring';
-
-function formatDueDate(iso: string | null): string {
-  if (!iso) return 'Без срока';
-  const d = new Date(iso);
-  if (isNaN(d.getTime())) return 'Без срока';
-  const dd = String(d.getDate()).padStart(2, '0');
-  const mm = String(d.getMonth() + 1).padStart(2, '0');
-  const yyyy = d.getFullYear();
-  const hh = String(d.getHours()).padStart(2, '0');
-  const min = String(d.getMinutes()).padStart(2, '0');
-  return `до ${dd}.${mm}.${yyyy} ${hh}:${min}`;
-}
+import { formatDueDateMsk } from '../../utils/dueDate';
 
 function formatCreatedAt(iso: string): string {
   const d = new Date(iso);
@@ -616,7 +605,7 @@ export const AssignmentsPage: React.FC = () => {
                             ? 'text-rose-500 dark:text-rose-400 font-medium'
                             : ''
                         }>
-                          {formatDueDate(assignment.due_date)}
+                          {formatDueDateMsk(assignment.due_date)}
                           {expiredIds.has(assignment.id) && ' · истёк'}
                         </span>
                       </span>

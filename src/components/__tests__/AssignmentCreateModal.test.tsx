@@ -253,3 +253,161 @@ describe('AssignmentCreateModal — выбор получателей («Ком�
     });
   });
 });
+
+describe('AssignmentCreateModal — срок сдачи в МСК (+03:00)', () => {
+  let onSubmitMock: ReturnType<typeof vi.fn<AssignmentCreateModalProps['onSubmit']>>;
+  let onCloseMock: ReturnType<typeof vi.fn<() => void>>;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.useFakeTimers({ toFake: ['Date'] });
+    // 2026-12-06T22:15:00Z = 2026-12-07 01:15 МСК (полночь уже наступила в МСК, но ещё 6 дек в UTC)
+    vi.setSystemTime(new Date('2026-12-06T22:15:00Z'));
+    onSubmitMock = vi.fn<AssignmentCreateModalProps['onSubmit']>().mockResolvedValue(undefined);
+    onCloseMock = vi.fn<() => void>();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    cleanup();
+  });
+
+  it('отправляет ДЗ с датой и временем как YYYY-MM-DDTHH:MM:00+03:00', async () => {
+    render(
+      <AssignmentCreateModal
+        isOpen={true}
+        onClose={onCloseMock}
+        defaultTitle="ДЗ по графам"
+        variantSeed="SEED1"
+        setConfig={{}}
+        classes={classesFixture}
+        onSubmit={onSubmitMock}
+      />
+    );
+
+    const dateInput = document.body.querySelector('input[type="date"]') as HTMLInputElement;
+    const timeInput = document.body.querySelector('input[type="time"]') as HTMLInputElement;
+
+    fireEvent.change(dateInput, { target: { value: '2026-12-10' } });
+    fireEvent.change(timeInput, { target: { value: '18:30' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Выдать ДЗ' }));
+
+    await waitFor(() => {
+      expect(onSubmitMock).toHaveBeenCalledTimes(1);
+    });
+
+    expect(onSubmitMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        assignmentType: 'homework',
+        dueDate: '2026-12-10T18:30:00+03:00',
+      })
+    );
+  });
+
+  it('отправляет ДЗ с одной только датой как 23:59:00+03:00, а пустой срок как null', async () => {
+    const { rerender } = render(
+      <AssignmentCreateModal
+        isOpen={true}
+        onClose={onCloseMock}
+        defaultTitle="ДЗ без времени"
+        variantSeed="SEED1"
+        setConfig={{}}
+        classes={classesFixture}
+        onSubmit={onSubmitMock}
+      />
+    );
+
+    const dateInput = document.body.querySelector('input[type="date"]') as HTMLInputElement;
+    fireEvent.change(dateInput, { target: { value: '2026-12-10' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Выдать ДЗ' }));
+
+    await waitFor(() => {
+      expect(onSubmitMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          dueDate: '2026-12-10T23:59:00+03:00',
+        })
+      );
+    });
+
+    // Повторно открываем модалку и отправляем без даты -> dueDate: null
+    rerender(
+      <AssignmentCreateModal
+        isOpen={false}
+        onClose={onCloseMock}
+        defaultTitle="ДЗ без срока"
+        variantSeed="SEED1"
+        setConfig={{}}
+        classes={classesFixture}
+        onSubmit={onSubmitMock}
+      />
+    );
+    rerender(
+      <AssignmentCreateModal
+        isOpen={true}
+        onClose={onCloseMock}
+        defaultTitle="ДЗ без срока"
+        variantSeed="SEED1"
+        setConfig={{}}
+        classes={classesFixture}
+        onSubmit={onSubmitMock}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Выдать ДЗ' }));
+
+    await waitFor(() => {
+      expect(onSubmitMock).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          dueDate: null,
+        })
+      );
+    });
+  });
+
+  it('использует МСК для today, времени по умолчанию и min у input, не меняя классную работу (24ч UTC)', async () => {
+    render(
+      <AssignmentCreateModal
+        isOpen={true}
+        onClose={onCloseMock}
+        defaultTitle="ДЗ на сегодня"
+        variantSeed="SEED1"
+        setConfig={{}}
+        classes={classesFixture}
+        onSubmit={onSubmitMock}
+      />
+    );
+
+    const dateInput = document.body.querySelector('input[type="date"]') as HTMLInputElement;
+    const timeInput = document.body.querySelector('input[type="time"]') as HTMLInputElement;
+
+    expect(screen.getByText('Срок сдачи, МСК (необязательно)')).toBeTruthy();
+    expect(
+      screen.getByText('Время по Москве (UTC+3), независимо от часового пояса вашего устройства')
+    ).toBeTruthy();
+
+    // В 2026-12-06T22:15:00Z по МСК уже 2026-12-07 01:15
+    expect(dateInput.min).toBe('2026-12-07');
+    expect(timeInput.min).toBe('');
+
+    fireEvent.change(dateInput, { target: { value: '2026-12-07' } });
+    expect(timeInput.value).toBe('02:00');
+    expect(timeInput.min).toBe('01:15');
+
+    // Классная работа по-прежнему ставит now + 24 часа через toISOString()
+    fireEvent.click(screen.getByRole('button', { name: /Классная работа/i }));
+    expect(
+      screen.getByText('Срок сдачи будет установлен автоматически — через 24 часа после выдачи')
+    ).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Выдать ДЗ' }));
+
+    await waitFor(() => {
+      expect(onSubmitMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          assignmentType: 'classwork',
+          dueDate: '2026-12-07T22:15:00.000Z',
+        })
+      );
+    });
+  });
+});
+

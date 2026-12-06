@@ -31,6 +31,7 @@ import {
   type ReviewEntry,
 } from '../../utils/sessionAnswers';
 import { scoreSessionFromAnswers } from '../../utils/sessionScoring';
+import { formatDueDateMsk } from '../../utils/dueDate';
 
 interface ReviewSession {
   title: string;
@@ -66,18 +67,6 @@ export interface AssignmentDetail {
   audience: 'class' | 'selected';
   created_at: string;
   set_config: Record<string, unknown> | null;
-}
-
-function formatDueDate(iso: string | null): string {
-  if (!iso) return 'Без срока';
-  const d = new Date(iso);
-  if (isNaN(d.getTime())) return 'Без срока';
-  const dd = String(d.getDate()).padStart(2, '0');
-  const mm = String(d.getMonth() + 1).padStart(2, '0');
-  const yyyy = d.getFullYear();
-  const hh = String(d.getHours()).padStart(2, '0');
-  const min = String(d.getMinutes()).padStart(2, '0');
-  return `до ${dd}.${mm}.${yyyy} ${hh}:${min}`;
 }
 
 function formatDateTime(iso: string | null): string {
@@ -482,7 +471,7 @@ export const AssignmentDetailPage: React.FC = () => {
                 <span>•</span>
                 <span className="inline-flex items-center space-x-1">
                   <Clock className="w-3.5 h-3.5" />
-                  <span>{formatDueDate(assignment.due_date)}</span>
+                  <span>{formatDueDateMsk(assignment.due_date)}</span>
                 </span>
                 <span>
                   {assignment.max_attempts ? `• Попыток: ${assignment.max_attempts}` : '• Попыток: не ограничено'}

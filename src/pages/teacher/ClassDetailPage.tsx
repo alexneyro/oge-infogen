@@ -23,6 +23,7 @@ import { ClassAnalytics } from '../../components/ClassAnalytics';
 import { ClassExportModal } from '../../components/teacher/ClassExportModal';
 import { RenameClassModal } from '../../components/RenameClassModal';
 import { pluralRu } from '../../utils/pluralize';
+import { formatDueDateMsk } from '../../utils/dueDate';
 
 export const ClassDetailPage: React.FC = () => {
   const { classId } = useParams<{ classId: string }>();
@@ -473,7 +474,7 @@ export const ClassDetailPage: React.FC = () => {
                   <tr className="border-b border-theme-border text-theme-text-muted uppercase tracking-wider text-[11px]">
                     <th className="py-3 px-4 font-bold">Название</th>
                     <th className="py-3 px-4 font-bold">Тип</th>
-                    <th className="py-3 px-4 font-bold">Срок</th>
+                    <th className="py-3 px-4 font-bold">Срок (МСК)</th>
                     <th className="py-3 px-4 font-bold text-center">Статус</th>
                     <th className="py-3 px-4 font-bold">Действия</th>
                   </tr>
@@ -494,15 +495,7 @@ export const ClassDetailPage: React.FC = () => {
                           {assignment.assignment_type === 'classwork' ? 'Классная' : 'ДЗ'}
                         </td>
                         <td className="py-3.5 px-4 text-theme-text-sec">
-                          {assignment.due_date
-                            ? new Date(assignment.due_date).toLocaleString('ru-RU', {
-                                day: '2-digit',
-                                month: '2-digit',
-                                year: 'numeric',
-                                hour: '2-digit',
-                                minute: '2-digit',
-                              })
-                            : 'Без срока'}
+                          {formatDueDateMsk(assignment.due_date, { withPrefix: false })}
                         </td>
                         <td className="py-3.5 px-4 text-center">
                           {status === 'active' && (
@@ -655,8 +648,8 @@ export const ClassDetailPage: React.FC = () => {
             <p className="text-xs text-theme-text-sec leading-relaxed">
               {confirmAssignmentModal.type === 'toggle'
                 ? confirmAssignmentModal.newValue === false
-                  ? `Ученики больше не смогут открыть «${confirmAssignmentModal.title}». Можно будет снова открыть.`
-                  : `Ученики снова смогут открывать «${confirmAssignmentModal.title}».`
+                  ? `Ученики больше не смогут открыть «${confirmAssignmentModal.title}». Незавершённые работы будут сданы автоматически в течение 15 минут с теми ответами, что успели ввести. Можно будет снова открыть.`
+                  : `Ученики снова смогут открывать «${confirmAssignmentModal.title}». Работы, которые уже были сданы автоматически, не возвращаются; ученик начнёт новую попытку.`
                 : `Задание «${confirmAssignmentModal.title}» и все связанные сессии будут удалены. Это действие нельзя отменить.`}
             </p>
 

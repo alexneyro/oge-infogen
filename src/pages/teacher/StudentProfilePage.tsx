@@ -22,6 +22,7 @@ import {
 } from '../../utils/sessionAnswers';
 import { scoreSessionFromAnswers } from '../../utils/sessionScoring';
 import { RenameNameModal } from '../../components/RenameNameModal';
+import { formatDateOnlyMsk } from '../../utils/dueDate';
 
 const PAGE_SIZE = 50;
 
@@ -634,15 +635,14 @@ export const StudentProfilePage: React.FC = () => {
                       <th className="py-3 px-4 font-bold">Статус</th>
                       <th className="py-3 px-4 font-bold">Балл</th>
                       <th className="py-3 px-4 font-bold">Попытки</th>
-                      <th className="py-3 px-4 font-bold">Срок</th>
+                      <th className="py-3 px-4 font-bold">Срок (МСК)</th>
                       <th className="py-3 px-4 font-bold"></th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-theme-border/60">
                     {filteredAssignments.map((a) => {
-                      const dueStr = a.due_date
-                        ? `до ${new Date(a.due_date).toLocaleDateString('ru-RU')}`
-                        : 'Без срока';
+                      const dueOnly = a.due_date ? formatDateOnlyMsk(a.due_date) : '—';
+                      const dueStr = dueOnly !== '—' ? `до ${dueOnly}` : 'Без срока';
 
                       return (
                         <tr key={a.id} className="hover:bg-theme-bg/40 transition-colors">

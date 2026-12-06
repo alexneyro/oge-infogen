@@ -13,6 +13,7 @@ import {
 } from '../lib/pendingAssignmentStorage';
 import { updateSessionAnswers } from '../lib/sessions';
 import { AuthModal } from './AuthModal';
+import { formatDateMsk } from '../utils/dueDate';
 
 function formatNotificationDate(dateStr: string): string {
   try {
@@ -389,7 +390,7 @@ export const AuthStub: React.FC = () => {
                     )}
                     {n.payload?.dueDate && (
                       <p className="text-xs text-theme-text-muted mt-0.5">
-                        {'Срок: ' + new Date(n.payload.dueDate).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' })}
+                        {'Срок: ' + formatDateMsk(n.payload.dueDate)}
                       </p>
                     )}
                     <p className="text-[11px] text-theme-text-muted mt-1.5 opacity-70">

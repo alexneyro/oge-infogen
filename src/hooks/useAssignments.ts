@@ -199,6 +199,26 @@ export function useAssignments() {
     }
   }, [fetchAssignments]);
 
+  const extendAssignment = useCallback(async (id: string, dueDateIso: string | null): Promise<{ error: string | null }> => {
+    try {
+      const { error: err } = await (supabase as any)
+        .from('assignments')
+        .update({ due_date: dueDateIso, is_active: true })
+        .eq('id', id);
+      if (err) throw err;
+      await fetchAssignments();
+      return { error: null };
+    } catch (e: unknown) {
+      const msg =
+        e instanceof Error
+          ? e.message
+          : typeof (e as { message?: unknown })?.message === 'string'
+            ? (e as { message: string }).message
+            : 'Ошибка продления задания';
+      return { error: msg };
+    }
+  }, [fetchAssignments]);
+
   const deleteAssignment = useCallback(async (id: string): Promise<{ error: string | null }> => {
     try {
       const { error: err } = await (supabase as any)
@@ -243,5 +263,5 @@ export function useAssignments() {
     authLoading ||
     Boolean(user?.id && !isLoaded);
 
-  return { assignments, loading: isLoading, error, hasClasses, fetchAssignments, createAssignment, toggleAssignment, deleteAssignment };
+  return { assignments, loading: isLoading, error, hasClasses, fetchAssignments, createAssignment, toggleAssignment, extendAssignment, deleteAssignment };
 }

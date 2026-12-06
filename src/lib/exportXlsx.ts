@@ -117,34 +117,7 @@ export async function exportWorkbook(fileName: string, sheets: ExportSheet[]): P
 
 export { fetchAllPages } from './fetchAllPages';
 
-const mskDateTimeFormatter = new Intl.DateTimeFormat('ru-RU', {
-  timeZone: 'Europe/Moscow',
-  day: '2-digit',
-  month: '2-digit',
-  year: 'numeric',
-  hour: '2-digit',
-  minute: '2-digit',
-  hour12: false,
-});
-
-export function formatDateMsk(iso: string): string {
-  if (!iso) return '—';
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return '—';
-
-  const parts = mskDateTimeFormatter.formatToParts(date);
-  const get = (type: Intl.DateTimeFormatPartTypes) =>
-    parts.find((p) => p.type === type)?.value ?? '';
-
-  const day = get('day');
-  const month = get('month');
-  const year = get('year');
-  const hour = get('hour');
-  const minute = get('minute');
-
-  if (!day || !month || !year || !hour || !minute) return '—';
-  return `${day}.${month}.${year} ${hour}:${minute}`;
-}
+export { formatDateMsk } from '../utils/dueDate';
 
 export function mskDateTimeCell(iso: string): StyledCell {
   if (!iso) return '—';

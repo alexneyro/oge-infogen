@@ -3,6 +3,12 @@ import { createPortal } from 'react-dom';
 import { X, AlertCircle, BookOpen, Users, ChevronDown, Search } from 'lucide-react';
 import type { ClassWithMembers, ClassMemberWithProfile } from '../hooks/useClasses';
 import { compareClassNames } from '../utils/compareClassNames';
+import {
+  buildDueDateIso,
+  getMoscowDefaultDueTime,
+  getMoscowTimeString,
+  getMoscowTodayDate,
+} from '../utils/dueDate';
 
 export interface AssignmentCreateModalProps {
   isOpen: boolean;
@@ -61,7 +67,7 @@ export function AssignmentCreateModal({
   const selectAllRef = useRef<HTMLInputElement>(null);
   const wasOpenRef = useRef(false);
 
-  const today = new Date().toISOString().split('T')[0];
+  const today = getMoscowTodayDate();
 
   const selectedClass = useMemo(
     () => sortedClasses.find((c) => c.id === selectedClassId) ?? null,
@@ -114,11 +120,7 @@ export function AssignmentCreateModal({
 
   useEffect(() => {
     if (dueDate === today) {
-      const d = new Date();
-      d.setHours(d.getHours() + 1, 0, 0, 0);
-      const hh = String(d.getHours()).padStart(2, '0');
-      const mm = String(d.getMinutes()).padStart(2, '0');
-      setDueTime(`${hh}:${mm}`);
+      setDueTime(getMoscowDefaultDueTime());
     }
   }, [dueDate, today]);
 
@@ -242,7 +244,7 @@ export function AssignmentCreateModal({
         title: title.trim(),
         dueDate: assignmentType === 'classwork'
           ? new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString()
-          : (dueDate && dueTime ? `${dueDate}T${dueTime}` : dueDate || null),
+          : buildDueDateIso(dueDate, dueTime),
         maxAttempts: maxAttempts ? parseInt(maxAttempts) : null,
         hideReview,
         assignmentType,
@@ -435,42 +437,47 @@ export function AssignmentCreateModal({
 
           <div className="space-y-1.5">
             <label className="block text-xs font-bold text-theme-text-muted uppercase tracking-wider">
-              {assignmentType === 'classwork' ? 'Срок сдачи (24 часа автоматически)' : 'Срок сдачи (необязательно)'}
+              {assignmentType === 'classwork' ? 'Срок сдачи (24 часа автоматически)' : 'Срок сдачи, МСК (необязательно)'}
             </label>
             {assignmentType === 'classwork' ? (
               <div className="px-3.5 py-2 bg-theme-bg border border-theme-border rounded-xl text-xs text-theme-text-muted">
                 Срок сдачи будет установлен автоматически — через 24 часа после выдачи
               </div>
             ) : (
-              <div className="grid grid-cols-2 gap-2">
-                <input
-                  type="date"
-                  value={dueDate}
-                  min={today}
-                  onChange={(e) => setDueDate(e.target.value)}
-                  onClick={(e) => {
-                    try {
-                      (e.target as HTMLInputElement).showPicker?.();
-                    } catch {
-                      // ignore
-                    }
-                  }}
-                  className="w-full bg-theme-bg border border-theme-border rounded-xl px-3.5 py-2 text-sm text-theme-text focus:outline-none focus:ring-2 focus:ring-blue-500 dark:[color-scheme:dark] cursor-pointer"
-                />
-                <input
-                  type="time"
-                  value={dueTime}
-                  min={dueDate === today ? new Date().toTimeString().slice(0, 5) : undefined}
-                  onChange={(e) => setDueTime(e.target.value)}
-                  onClick={(e) => {
-                    try {
-                      (e.target as HTMLInputElement).showPicker?.();
-                    } catch {
-                      // ignore
-                    }
-                  }}
-                  className="w-full bg-theme-bg border border-theme-border rounded-xl px-3.5 py-2 text-sm text-theme-text focus:outline-none focus:ring-2 focus:ring-blue-500 dark:[color-scheme:dark] cursor-pointer"
-                />
+              <div className="space-y-1.5">
+                <div className="grid grid-cols-2 gap-2">
+                  <input
+                    type="date"
+                    value={dueDate}
+                    min={today}
+                    onChange={(e) => setDueDate(e.target.value)}
+                    onClick={(e) => {
+                      try {
+                        (e.target as HTMLInputElement).showPicker?.();
+                      } catch {
+                        // ignore
+                      }
+                    }}
+                    className="w-full bg-theme-bg border border-theme-border rounded-xl px-3.5 py-2 text-sm text-theme-text focus:outline-none focus:ring-2 focus:ring-blue-500 dark:[color-scheme:dark] cursor-pointer"
+                  />
+                  <input
+                    type="time"
+                    value={dueTime}
+                    min={dueDate === today ? getMoscowTimeString() : undefined}
+                    onChange={(e) => setDueTime(e.target.value)}
+                    onClick={(e) => {
+                      try {
+                        (e.target as HTMLInputElement).showPicker?.();
+                      } catch {
+                        // ignore
+                      }
+                    }}
+                    className="w-full bg-theme-bg border border-theme-border rounded-xl px-3.5 py-2 text-sm text-theme-text focus:outline-none focus:ring-2 focus:ring-blue-500 dark:[color-scheme:dark] cursor-pointer"
+                  />
+                </div>
+                <p className="text-[11px] text-theme-text-muted">
+                  Время по Москве (UTC+3), независимо от часового пояса вашего устройства
+                </p>
               </div>
             )}
           </div>

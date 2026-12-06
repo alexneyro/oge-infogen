@@ -628,6 +628,109 @@ describe('useAssignments', () => {
     expect(deletedEqCalls).toEqual([['id', 'a-rollback']]);
     expect(sendNotificationToClassMock).not.toHaveBeenCalled();
   });
+
+  it('extendAssignment обновляет только due_date и is_active=true и перечитывает задания', async () => {
+    useAuthMock.mockReturnValue({
+      user: { id: 'teacher-1' },
+      profile: { id: 'teacher-1', role: 'teacher' },
+      session: null,
+      loading: false,
+    });
+
+    const updatePayloads: any[] = [];
+    const updateEqCalls: Array<[string, unknown]> = [];
+    let selectCount = 0;
+
+    fromMock.mockImplementation((table: string) => {
+      if (table === 'assignments') {
+        return {
+          select: () => ({
+            eq: () => ({
+              order: () => {
+                selectCount += 1;
+                return Promise.resolve({ data: [], error: null });
+              },
+            }),
+          }),
+          update: (payload: any) => {
+            updatePayloads.push(payload);
+            return {
+              eq: (col: string, val: unknown) => {
+                updateEqCalls.push([col, val]);
+                return Promise.resolve({ error: null });
+              },
+            };
+          },
+        };
+      }
+      throw new Error(`Unexpected table: ${table}`);
+    });
+
+    const { result } = renderHook(() => useAssignments());
+    await waitFor(() => {
+      expect(result.current.loading).toBe(false);
+    });
+    expect(selectCount).toBe(1);
+
+    let res!: { error: string | null };
+    await act(async () => {
+      res = await result.current.extendAssignment('a-1', '2026-12-20T18:30:00+03:00');
+    });
+
+    expect(res).toEqual({ error: null });
+    expect(updatePayloads[0]).toEqual({
+      due_date: '2026-12-20T18:30:00+03:00',
+      is_active: true,
+    });
+    expect(Object.keys(updatePayloads[0])).toEqual(['due_date', 'is_active']);
+    expect(updateEqCalls[0]).toEqual(['id', 'a-1']);
+    expect(selectCount).toBe(2);
+
+    await act(async () => {
+      res = await result.current.extendAssignment('a-2', null);
+    });
+    expect(res).toEqual({ error: null });
+    expect(updatePayloads[1]).toEqual({ due_date: null, is_active: true });
+    expect(updateEqCalls[1]).toEqual(['id', 'a-2']);
+    expect(selectCount).toBe(3);
+  });
+
+  it('extendAssignment возвращает ошибку при сбое Supabase', async () => {
+    useAuthMock.mockReturnValue({
+      user: { id: 'teacher-1' },
+      profile: { id: 'teacher-1', role: 'teacher' },
+      session: null,
+      loading: false,
+    });
+
+    fromMock.mockImplementation((table: string) => {
+      if (table === 'assignments') {
+        return {
+          select: () => ({
+            eq: () => ({
+              order: () => Promise.resolve({ data: [], error: null }),
+            }),
+          }),
+          update: () => ({
+            eq: () => Promise.resolve({ error: { message: 'RLS denied' } }),
+          }),
+        };
+      }
+      throw new Error(`Unexpected table: ${table}`);
+    });
+
+    const { result } = renderHook(() => useAssignments());
+    await waitFor(() => {
+      expect(result.current.loading).toBe(false);
+    });
+
+    let res!: { error: string | null };
+    await act(async () => {
+      res = await result.current.extendAssignment('a-1', '2026-12-20T18:30:00+03:00');
+    });
+
+    expect(res).toEqual({ error: 'RLS denied' });
+  });
 });
 
 

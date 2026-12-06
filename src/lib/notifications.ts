@@ -1,4 +1,5 @@
 import { supabase } from './supabase';
+import { formatDateMsk } from '../utils/dueDate';
 
 // Письма ученикам при выдаче задания. Выключены из-за дневного лимита Resend; чтобы включить, поставь true.
 const SEND_ASSIGNMENT_EMAILS = false;
@@ -78,7 +79,7 @@ export async function sendNotificationToClass(
         if (prof?.email && !prof.email.endsWith('@oge-infogen.ru')) {
           const p = payload as any;
           const assignmentTitle = p.assignmentTitle || p.title || 'Новое задание';
-          const dueDate = p.dueDate ? `<p>Срок сдачи: <b>${new Date(p.dueDate).toLocaleString('ru-RU')}</b></p>` : '';
+          const dueDate = p.dueDate ? `<p>Срок сдачи: <b>${formatDateMsk(p.dueDate)}</b></p>` : '';
           const attemptsInfo = p.maxAttempts ? `<p>Количество попыток: <b>${p.maxAttempts}</b></p>` : '';
           const htmlBody = `
     <h2>Новое задание</h2>

@@ -2,23 +2,12 @@ import React, { useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { ClipboardList, X, AlertCircle, Calendar, Clock } from 'lucide-react';
 import { useAssignments } from '../hooks/useAssignments';
+import { formatDueDateMsk } from '../utils/dueDate';
 
 export interface AssignmentsPanelProps {
   isOpen: boolean;
   onClose: () => void;
   onOpenAssignment?: (code: string) => void;
-}
-
-function formatDueDate(iso: string | null): string {
-  if (!iso) return 'Без срока';
-  const d = new Date(iso);
-  if (isNaN(d.getTime())) return 'Без срока';
-  const dd = String(d.getDate()).padStart(2, '0');
-  const mm = String(d.getMonth() + 1).padStart(2, '0');
-  const yyyy = d.getFullYear();
-  const hh = String(d.getHours()).padStart(2, '0');
-  const min = String(d.getMinutes()).padStart(2, '0');
-  return `до ${dd}.${mm}.${yyyy} ${hh}:${min}`;
 }
 
 function formatCreatedAt(iso: string): string {
@@ -147,7 +136,7 @@ export const AssignmentsPanel: React.FC<AssignmentsPanelProps> = ({
                       <div className="flex items-center gap-3 text-xs text-theme-text-muted flex-wrap">
                         <span className="inline-flex items-center gap-1">
                           <Clock className="w-3.5 h-3.5 shrink-0" />
-                          <span>{formatDueDate(assignment.due_date)}</span>
+                          <span>{formatDueDateMsk(assignment.due_date)}</span>
                         </span>
                         {assignment.created_at && (
                           <span className="inline-flex items-center gap-1">
