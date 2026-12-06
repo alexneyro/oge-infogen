@@ -18,6 +18,7 @@ const LEGACY_STORAGE_VERSION = 1;
 describe('Session Storage Persistence & Restoration Suite', () => {
   beforeEach(() => {
     sessionStorage.clear();
+    localStorage.clear();
   });
 
   describe('SetBuilderView state persistence', () => {

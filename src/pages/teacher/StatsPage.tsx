@@ -16,21 +16,30 @@ export const TeacherStatsPage: React.FC = () => {
   const { user } = useAuth();
 
   const [statsFilter, setStatsFilter] = useState<'all' | 'self' | 'hw'>('all');
-  const [rawSessions, setRawSessions] = useState<Array<{ answers: Record<string, unknown>; assignment_id: string | null }>>([]);
+  const [rawSessions, setRawSessions] = useState<Array<{ answers: Record<string, unknown> | null; assignment_id: string | null; status?: string | null }>>([]);
   const [sessionsLoading, setSessionsLoading] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
 
   const taskStats = useMemo(() => {
     const filtered = rawSessions.filter((s) => {
+      if (s.status === 'in_progress') return false;
       if (statsFilter === 'self') return !s.assignment_id;
       if (statsFilter === 'hw') return !!s.assignment_id;
       return true;
     });
     const map = new Map<number, TaskStat>();
     for (const session of filtered) {
+      if (!session.answers || typeof session.answers !== 'object') continue;
       for (const entry of Object.values(session.answers)) {
         if (typeof entry !== 'object' || entry === null || !('taskId' in entry)) continue;
-        const e = entry as { taskId: number; correct: boolean; score: number; maxScore: number };
+        const e = entry as { taskId?: unknown; correct?: unknown; score?: unknown; maxScore?: unknown };
+        if (
+          typeof e.taskId !== 'number' ||
+          typeof e.score !== 'number' ||
+          typeof e.maxScore !== 'number'
+        ) {
+          continue;
+        }
         const existing = map.get(e.taskId) ?? { taskId: e.taskId, total: 0, correct: 0, totalScore: 0, totalMaxScore: 0 };
         existing.total += 1;
         existing.correct += e.correct ? 1 : 0;
@@ -48,10 +57,10 @@ export const TeacherStatsPage: React.FC = () => {
     setSessionsLoading(true);
     setLoadError(null);
     try {
-      const allSessionRows = await fetchAllPages<{ answers: Record<string, unknown>; assignment_id: string | null }>((from, to) =>
+      const allSessionRows = await fetchAllPages<{ answers: Record<string, unknown> | null; assignment_id: string | null; status?: string | null }>((from, to) =>
         (supabase as any)
           .from('sessions')
-          .select('answers, mode, assignment_id')
+          .select('answers, mode, assignment_id, status')
           .eq('user_id', user.id)
           .order('created_at', { ascending: false })
           .order('id', { ascending: false })

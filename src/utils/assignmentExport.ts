@@ -176,8 +176,15 @@ export function buildAssignmentSheets(input: BuildAssignmentSheetsInput): Styled
         continue;
       }
 
-      const ans = sessionAnswers?.[String(entry.position)];
-      const rawAnswer = ans?.answer;
+      const rawEntry = sessionAnswers?.[String(entry.position)] as unknown;
+      const ans =
+        rawEntry && typeof rawEntry === 'object'
+          ? (rawEntry as AssignmentExportAnswerEntry)
+          : undefined;
+      const rawAnswer =
+        typeof rawEntry === 'string' || typeof rawEntry === 'number'
+          ? rawEntry
+          : ans?.answer;
       const answerStr =
         rawAnswer !== undefined && rawAnswer !== null ? String(rawAnswer) : '';
       const isEmptyAnswer = answerStr.trim() === '';

@@ -1,12 +1,31 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { ClipboardList, AlertCircle, Calendar, Clock, Lock, CheckCircle2, XCircle, X, Eye, Check } from 'lucide-react';
+import { ClipboardList, AlertCircle, Calendar, Clock, Lock, CheckCircle2, XCircle, X, Eye, Check, Minus } from 'lucide-react';
 import { useAssignments, type Assignment } from '../../hooks/useAssignments';
 import { useAuth } from '../../hooks/useAuth';
 import { joinClassByCode } from '../../hooks/useJoinClass';
 import { supabase } from '../../lib/supabase';
-import { decodeSetShort, buildSet } from '../../set';
-import { getAnswerKey } from '../../utils/answerKey';
+import {
+  clearLocalDraft,
+  loadLocalDraft,
+  pickNewerDraft,
+  savePendingAssignmentStorage,
+} from '../../lib/pendingAssignmentStorage';
+import {
+  closeExpiredInProgressSession,
+  updateStudentSessionScore,
+} from '../../lib/sessions';
+import {
+  countCompletedAttempts,
+  decideAssignmentOpenAction,
+  isAssignmentExpired,
+} from '../../utils/assignmentLaunchDecision';
+import {
+  buildReviewEntriesFromAnswers,
+  getUnscoredTasksNote,
+  type ReviewEntry,
+} from '../../utils/sessionAnswers';
+import { scoreSessionFromAnswers } from '../../utils/sessionScoring';
 
 function formatDueDate(iso: string | null): string {
   if (!iso) return 'Без срока';
@@ -34,17 +53,10 @@ interface SessionSummary {
   score: number | null;
   max_score: number | null;
   created_at: string;
+  updated_at?: string | null;
   status: 'completed' | 'in_progress';
-}
-
-interface ReviewEntry {
-  position: number;
-  taskId: number;
-  userAnswer: string;
-  correct: boolean;
-  score: number;
-  maxScore: number;
-  expectedDisplay: string;
+  needs_scoring?: boolean;
+  unscored_note?: string | null;
 }
 
 export const AssignmentsPage: React.FC = () => {
@@ -56,7 +68,11 @@ export const AssignmentsPage: React.FC = () => {
   const [closedIds, setClosedIds] = useState<Set<string>>(new Set());
   const [attemptsMap, setAttemptsMap] = useState<Record<string, number>>({});
   const [sessionsMap, setSessionsMap] = useState<Record<string, SessionSummary[]>>({});
-  const [reviewSession, setReviewSession] = useState<{ title: string; entries: ReviewEntry[] } | null>(null);
+  const [reviewSession, setReviewSession] = useState<{
+    title: string;
+    entries: ReviewEntry[];
+    note: string | null;
+  } | null>(null);
   const [reviewLoading, setReviewLoading] = useState(false);
   const [inviteCode, setInviteCode] = useState('');
   const [joining, setJoining] = useState(false);
@@ -109,107 +125,214 @@ export const AssignmentsPage: React.FC = () => {
   };
 
   useEffect(() => {
-    const loadAttempts = async () => {
-      if (user?.id && assignments.length > 0) {
-        const assignmentIds = assignments.map(a => a.id);
-        if (assignmentIds.length > 0) {
-          const { data: sessionRows } = await (supabase as any)
-            .from('sessions')
-            .select('id, assignment_id, score, max_score, created_at, status')
-            .eq('user_id', user.id)
-            .in('assignment_id', assignmentIds);
-          const map: Record<string, number> = {};
-          for (const s of sessionRows || []) {
-            map[s.assignment_id] = (map[s.assignment_id] || 0) + 1;
-          }
-          setAttemptsMap(map);
+    let cancelled = false;
 
-          const sMap: Record<string, SessionSummary[]> = {};
-          for (const s of sessionRows || []) {
-            if (!sMap[s.assignment_id]) sMap[s.assignment_id] = [];
-            sMap[s.assignment_id].push({
-              id: s.id,
-              score: s.score,
-              max_score: s.max_score,
-              created_at: s.created_at,
-              status: s.status,
-            });
-          }
-          // Сортировать каждый массив по дате убывания
-          for (const key of Object.keys(sMap)) {
-            sMap[key].sort((a, b) =>
-              new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
-            );
-          }
-          setSessionsMap(sMap);
-        }
+    const loadAttemptsAndExpiry = async () => {
+      if (!user?.id || assignments.length === 0) {
+        setClosedIds(new Set());
+        setExpiredIds(new Set());
+        setBlockedIds(new Set());
+        return;
       }
-    };
-    loadAttempts();
-  }, [user?.id, assignments]);
 
-  useEffect(() => {
-    if (!assignments.length || !user?.id) return;
+      const assignmentIds = assignments.map(a => a.id);
+      if (assignmentIds.length === 0) return;
 
-    const checkExpired = async () => {
-      const now = new Date();
+      // ВАЖНО: без .order() после .in() — совместимость с моком AssignmentsPage.test.tsx
+      const { data: sessionRows } = await (supabase as any)
+        .from('sessions')
+        .select('id, assignment_id, score, max_score, created_at, updated_at, status, needs_scoring')
+        .eq('user_id', user.id)
+        .in('assignment_id', assignmentIds);
+
+      if (cancelled) return;
+
+      const sMap: Record<string, SessionSummary[]> = {};
+      for (const s of sessionRows || []) {
+        if (!s?.assignment_id) continue;
+        if (!sMap[s.assignment_id]) sMap[s.assignment_id] = [];
+        sMap[s.assignment_id].push({
+          id: s.id,
+          score: s.score ?? null,
+          max_score: s.max_score ?? null,
+          created_at: s.created_at,
+          updated_at: s.updated_at ?? null,
+          status: s.status === 'in_progress' ? 'in_progress' : 'completed',
+          needs_scoring: Boolean(s.needs_scoring),
+          unscored_note: null,
+        });
+      }
+
+      const newClosed = new Set<string>();
       const newExpired = new Set<string>();
       const newBlocked = new Set<string>();
-      const newClosed = new Set<string>();
-      const expiredClassworkIds: string[] = [];
+      const nowMs = Date.now();
 
+      // Проверяем статус (в т.ч. просроченные черновики для homework и classwork)
       for (const a of assignments) {
+        if (cancelled) return;
+        const list = sMap[a.id] || [];
+
         if (!a.is_active) {
           newClosed.add(a.id);
           newBlocked.add(a.id);
           continue;
         }
 
-        if (!a.due_date) continue;
-        if (now <= new Date(a.due_date)) continue;
-
-        if ((a.assignment_type ?? 'homework') === 'classwork') {
-          expiredClassworkIds.push(a.id);
-        } else {
+        if (isAssignmentExpired(a.due_date, nowMs)) {
           newExpired.add(a.id);
           newBlocked.add(a.id);
-        }
-      }
 
-      // Для классных проверить наличие in_progress сессии
-      if (expiredClassworkIds.length > 0) {
-        const { data: inProgRows } = await (supabase as any)
-          .from('sessions')
-          .select('assignment_id')
-          .eq('user_id', user.id)
-          .eq('status', 'in_progress')
-          .in('assignment_id', expiredClassworkIds);
+          const decision = decideAssignmentOpenAction({
+            assignment: a,
+            sessions: list,
+            nowMs,
+          });
+          if (decision.action === 'expired_close_draft' && decision.latestInProgress) {
+            const draftSession = decision.latestInProgress;
+            const localDraft = loadLocalDraft(user.id, a.id);
+            const { data: draftDetails } = await (supabase as any)
+              .from('sessions')
+              .select('answers, time_spent_seconds, updated_at')
+              .eq('id', draftSession.id)
+              .maybeSingle();
 
-        const inProgSet = new Set(
-          (inProgRows || []).map((r: any) => r.assignment_id)
-        );
+            if (cancelled) return;
 
-        for (const id of expiredClassworkIds) {
-          if (!inProgSet.has(id)) {
-            newExpired.add(id);
-            newBlocked.add(id);
+            const mergedDraft = pickNewerDraft({
+              local: localDraft,
+              serverUpdatedAt: draftDetails?.updated_at ?? draftSession.updated_at ?? null,
+              serverAnswers: draftDetails?.answers ?? null,
+              serverTimeSpentSeconds: draftDetails?.time_spent_seconds ?? null,
+            });
+
+            const closedOk = await closeExpiredInProgressSession(draftSession.id, {
+              answers: mergedDraft.answers,
+              time_spent_seconds: mergedDraft.timeSpentSeconds,
+            });
+            clearLocalDraft(user.id, a.id);
+
+            if (closedOk) {
+              const target = list.find((s) => s.id === draftSession.id);
+              if (target) {
+                target.status = 'completed';
+                target.needs_scoring = true;
+                target.score = null;
+              }
+            }
           }
         }
       }
 
-      if (newClosed.size > 0) {
-        setClosedIds(prev => new Set([...prev, ...newClosed]));
+      // Считаем только завершённые попытки (completed) и сортируем по дате убывания
+      const map: Record<string, number> = {};
+      for (const a of assignments) {
+        const list = sMap[a.id] || [];
+        list.sort((x, y) => {
+          const tx = Date.parse(x.updated_at || x.created_at) || 0;
+          const ty = Date.parse(y.updated_at || y.created_at) || 0;
+          return ty - tx;
+        });
+        map[a.id] = countCompletedAttempts(list);
       }
-      if (newExpired.size > 0) {
-        setExpiredIds(prev => new Set([...prev, ...newExpired]));
-      }
-      if (newBlocked.size > 0) {
-        setBlockedIds(prev => new Set([...prev, ...newBlocked]));
+
+      if (cancelled) return;
+      setClosedIds(newClosed);
+      setExpiredIds(newExpired);
+      setBlockedIds(newBlocked);
+      setAttemptsMap(map);
+      setSessionsMap(sMap);
+
+      // Отложенный досчёт баллов для завершённых сессий с needs_scoring=true и score=null
+      const assignmentById = new Map(assignments.map((a) => [a.id, a]));
+      for (const [assignmentIdKey, list] of Object.entries(sMap)) {
+        const assignmentObj = assignmentById.get(assignmentIdKey);
+        const setCode = (assignmentObj?.set_config?.code as string | undefined)?.trim() || null;
+
+        for (const summary of list) {
+          if (cancelled) return;
+          if (
+            summary.status !== 'completed' ||
+            !summary.needs_scoring ||
+            summary.score !== null
+          ) {
+            continue;
+          }
+
+          const { data: detail, error: detailErr } = await (supabase as any)
+            .from('sessions')
+            .select('answers, variant_seed')
+            .eq('id', summary.id)
+            .maybeSingle();
+
+          if (cancelled || detailErr || !detail) continue;
+
+          const effectiveCode = setCode || detail.variant_seed || null;
+          const scored = scoreSessionFromAnswers({
+            setCode: effectiveCode,
+            rawAnswers: detail.answers,
+          });
+          if (!scored.ok) continue;
+
+          const res = await updateStudentSessionScore(summary.id, {
+            score: scored.score,
+            max_score: scored.maxScore,
+            answers: scored.answers,
+          });
+
+          let finalScore: number | null = null;
+          let finalMaxScore: number | null = null;
+          let finalNeedsScoring = true;
+          let finalNote: string | null = scored.noteLabel;
+
+          if (res.updated && res.row) {
+            finalScore = res.row.score;
+            finalMaxScore = res.row.max_score;
+            finalNeedsScoring = Boolean(res.row.needs_scoring);
+            finalNote = getUnscoredTasksNote(res.row.answers) ?? scored.noteLabel;
+          } else {
+            const { data: reread } = await (supabase as any)
+              .from('sessions')
+              .select('score, max_score, needs_scoring, answers')
+              .eq('id', summary.id)
+              .maybeSingle();
+            if (reread && reread.score !== null && reread.score !== undefined) {
+              finalScore = reread.score;
+              finalMaxScore = reread.max_score ?? scored.maxScore;
+              finalNeedsScoring = Boolean(reread.needs_scoring);
+              finalNote = getUnscoredTasksNote(reread.answers) ?? scored.noteLabel;
+            }
+          }
+
+          if (!cancelled && finalScore !== null) {
+            setSessionsMap((prev) => {
+              const currList = prev[assignmentIdKey];
+              if (!currList) return prev;
+              return {
+                ...prev,
+                [assignmentIdKey]: currList.map((item) =>
+                  item.id === summary.id
+                    ? {
+                        ...item,
+                        score: finalScore,
+                        max_score: finalMaxScore,
+                        needs_scoring: finalNeedsScoring,
+                        unscored_note: finalNote,
+                      }
+                    : item
+                ),
+              };
+            });
+          }
+        }
       }
     };
 
-    checkExpired();
-  }, [assignments, user?.id]);
+    loadAttemptsAndExpiry();
+    return () => {
+      cancelled = true;
+    };
+  }, [user?.id, assignments]);
 
   const [typeFilter, setTypeFilter] = useState<'all' | 'homework' | 'classwork'>('all');
 
@@ -221,73 +344,116 @@ export const AssignmentsPage: React.FC = () => {
   const isBlocked = (assignment: Assignment) => {
     if (blockedIds.has(assignment.id)) return true;
     if (assignment.max_attempts === null) return false;
+    const hasInProg = (sessionsMap[assignment.id] || []).some(
+      (s) => s.status === 'in_progress'
+    );
+    if (hasInProg) return false;
     const used = attemptsMap[assignment.id] || 0;
     return used >= assignment.max_attempts;
   };
 
   const handleOpenCode = async (code: string, assignmentId: string) => {
     const assignment = assignments.find((a) => a.id === assignmentId);
-    if (assignment) {
-      if (assignment.is_active === false) {
+    if (assignment && user?.id) {
+      const { data: sessionRows } = await (supabase as any)
+        .from('sessions')
+        .select('id, status, created_at, updated_at')
+        .eq('assignment_id', assignment.id)
+        .eq('user_id', user.id);
+
+      const decision = decideAssignmentOpenAction({
+        assignment,
+        sessions: sessionRows || [],
+      });
+
+      if (decision.action === 'closed') {
         setClosedIds(prev => new Set(prev).add(assignment.id));
         setBlockedIds(prev => new Set(prev).add(assignment.id));
         return;
       }
-      if (assignment.due_date && new Date() > new Date(assignment.due_date)) {
-        const isClasswork = (assignment.assignment_type || 'homework') === 'classwork';
-        if (isClasswork) {
-          const { data: inProg } = await (supabase as any)
+
+      if (decision.action === 'expired_close_draft') {
+        if (decision.latestInProgress) {
+          const localDraft = loadLocalDraft(user.id, assignment.id);
+          const { data: draftDetails } = await (supabase as any)
             .from('sessions')
-            .select('id')
-            .eq('assignment_id', assignment.id)
-            .eq('user_id', user?.id)
-            .eq('status', 'in_progress')
+            .select('answers, time_spent_seconds, updated_at')
+            .eq('id', decision.latestInProgress.id)
             .maybeSingle();
 
-          if (!inProg) {
-            setBlockedIds(prev => new Set(prev).add(assignment.id));
-            setExpiredIds(prev => new Set(prev).add(assignment.id));
-            return;
-          }
-        } else {
-          setBlockedIds(prev => new Set(prev).add(assignment.id));
-          setExpiredIds(prev => new Set(prev).add(assignment.id));
-          return;
+          const mergedDraft = pickNewerDraft({
+            local: localDraft,
+            serverUpdatedAt:
+              draftDetails?.updated_at ?? decision.latestInProgress.updated_at ?? null,
+            serverAnswers: draftDetails?.answers ?? null,
+            serverTimeSpentSeconds: draftDetails?.time_spent_seconds ?? null,
+          });
+
+          await closeExpiredInProgressSession(decision.latestInProgress.id, {
+            answers: mergedDraft.answers,
+            time_spent_seconds: mergedDraft.timeSpentSeconds,
+          });
+          clearLocalDraft(user.id, assignment.id);
+          setSessionsMap((prev) => {
+            const curr = prev[assignment.id] || [];
+            return {
+              ...prev,
+              [assignment.id]: curr.map((s) =>
+                s.id === decision.latestInProgress!.id
+                  ? { ...s, status: 'completed', needs_scoring: true, score: null }
+                  : s
+              ),
+            };
+          });
+          setAttemptsMap((prev) => ({
+            ...prev,
+            [assignment.id]: (prev[assignment.id] || 0) + 1,
+          }));
         }
+        setBlockedIds(prev => new Set(prev).add(assignment.id));
+        setExpiredIds(prev => new Set(prev).add(assignment.id));
+        return;
       }
 
-      const { data: sessionRows } = await (supabase as any)
-        .from('sessions')
-        .select('id')
-        .eq('assignment_id', assignment.id)
-        .eq('user_id', user?.id);
-      const usedAttempts = sessionRows?.length || 0;
-      if (assignment.max_attempts !== null && usedAttempts >= assignment.max_attempts) {
+      if (decision.action === 'expired_blocked') {
+        setBlockedIds(prev => new Set(prev).add(assignment.id));
+        setExpiredIds(prev => new Set(prev).add(assignment.id));
+        return;
+      }
+
+      if (decision.action === 'limit_reached') {
         setBlockedIds(prev => new Set(prev).add(assignment.id));
         return;
       }
     }
+
     const title = assignment?.title || 'Домашнее задание';
     const hideReview = assignment?.hide_review ?? false;
     const assignmentType = assignment?.assignment_type ?? 'homework';
-    if (assignment?.class_id) {
-      localStorage.setItem('pendingClassId', assignment.class_id);
-    }
-    localStorage.setItem('pendingSetCode', code);
-    localStorage.setItem('pendingAssignmentId', assignmentId);
-    localStorage.setItem('pendingAssignmentCode', code);
-    localStorage.setItem('pendingAssignmentTitle', title);
-    localStorage.setItem('pendingAssignmentHideReview', String(hideReview));
-    localStorage.setItem('pendingAssignmentType', assignmentType);
+    const classId = assignment?.class_id ?? null;
+
+    savePendingAssignmentStorage({
+      code,
+      title,
+      assignmentId,
+      hideReview,
+      assignmentType,
+      classId,
+    });
+
     navigate('/');
     setTimeout(() => {
-      window.dispatchEvent(new CustomEvent('openSetWithCode', { 
-        detail: { code, title, assignmentId, hideReview, assignmentType } 
+      window.dispatchEvent(new CustomEvent('openSetWithCode', {
+        detail: { code, title, assignmentId, hideReview, assignmentType, classId },
       }));
     }, 50);
   };
 
-  const openReviewBySessionId = async (sessionId: string, title: string) => {
+  const openReviewBySessionId = async (
+    sessionId: string,
+    title: string,
+    fallbackSetCode?: string | null
+  ) => {
     setReviewLoading(true);
     try {
       const { data, error } = await (supabase as any)
@@ -298,48 +464,12 @@ export const AssignmentsPage: React.FC = () => {
 
       if (error || !data) return;
 
-      const answers: Record<string, unknown> = data.answers ?? {};
-      const variantSeed: string | null = data.variant_seed ?? null;
-
-      const entries: ReviewEntry[] = [];
-
-      for (const [posStr, val] of Object.entries(answers)) {
-        if (typeof val !== 'object' || val === null) continue;
-        const a = val as {
-          answer: string;
-          correct: boolean;
-          score: number;
-          maxScore: number;
-          taskId: number;
-        };
-        if (!('taskId' in a)) continue;
-
-        entries.push({
-          position: Number(posStr),
-          taskId: a.taskId,
-          userAnswer: a.answer ?? '',
-          correct: a.correct,
-          score: a.score,
-          maxScore: a.maxScore,
-          expectedDisplay: '—',
-        });
-      }
-
-      if (variantSeed) {
-        const cfg = decodeSetShort(variantSeed);
-        if (cfg) {
-          const { entries: builtEntries } = buildSet(cfg);
-          for (const re of entries) {
-            const be = builtEntries.find(e => e.position === re.position);
-            if (be) {
-              re.expectedDisplay = getAnswerKey(be.taskId, be.taskData).display;
-            }
-          }
-        }
-      }
-
-      entries.sort((a, b) => a.position - b.position);
-      setReviewSession({ title, entries });
+      const entries = buildReviewEntriesFromAnswers(
+        data.answers,
+        data.variant_seed || fallbackSetCode || null
+      );
+      const note = getUnscoredTasksNote(data.answers);
+      setReviewSession({ title, entries, note });
     } finally {
       setReviewLoading(false);
     }
@@ -508,22 +638,39 @@ export const AssignmentsPage: React.FC = () => {
                     if (!sessions.length) return null;
                     const completed = sessions.filter(s => s.status === 'completed');
                     const inProg = sessions.find(s => s.status === 'in_progress');
+                    const bestCompleted = completed.reduce<SessionSummary | null>(
+                      (prev, curr) =>
+                        prev && (prev.score ?? -1) >= (curr.score ?? -1) ? prev : curr,
+                      null
+                    );
+                    const hasPendingScoring = completed.some(
+                      (s) => s.needs_scoring && s.score === null
+                    );
                     return (
                       <div className="mt-1.5 space-y-0.5">
                         {completed.length > 0 && (
                           <div className="text-xs text-theme-text-muted">
                             Завершённых попыток: <span className="font-semibold text-theme-text">{completed.length}</span>
-                            {completed[0].score !== null && completed[0].max_score !== null && (
+                            {bestCompleted && bestCompleted.score !== null && bestCompleted.max_score !== null ? (
                               <span className="ml-1.5 text-theme-text-sec">
                                 · Лучший балл:{' '}
                                 <span className="font-semibold text-theme-text">
-                                  {Math.max(...completed.map(s => s.score ?? 0))}/{completed[0].max_score}
+                                  {bestCompleted.score}/{bestCompleted.max_score}
                                 </span>
+                                {bestCompleted.unscored_note && (
+                                  <span className="ml-1 text-theme-text-muted">
+                                    ({bestCompleted.unscored_note})
+                                  </span>
+                                )}
                               </span>
-                            )}
+                            ) : hasPendingScoring ? (
+                              <span className="ml-1.5 text-amber-600 dark:text-amber-400 font-medium">
+                                · баллы считаются
+                              </span>
+                            ) : null}
                           </div>
                         )}
-                        {inProg && (
+                        {inProg && !expiredIds.has(assignment.id) && !closedIds.has(assignment.id) && (
                           <div className="text-xs text-amber-500 dark:text-amber-400 flex items-center gap-1">
                             <span>⚠️ Есть незавершённая попытка</span>
                           </div>
@@ -544,12 +691,12 @@ export const AssignmentsPage: React.FC = () => {
                     const sessions = sessionsMap[assignment.id] || [];
                     const best = sessions
                       .filter(s => s.status === 'completed')
-                      .sort((a, b) => (b.score ?? 0) - (a.score ?? 0))[0];
+                      .sort((a, b) => (b.score ?? -1) - (a.score ?? -1))[0];
                     if (!best) return null;
                     return (
                       <button
                         type="button"
-                        onClick={() => openReviewBySessionId(best.id, assignment.title)}
+                        onClick={() => openReviewBySessionId(best.id, assignment.title, setCode)}
                         disabled={reviewLoading}
                         className="px-3.5 py-2 rounded-xl bg-theme-bg border border-theme-border text-theme-text-sec hover:text-theme-text hover:border-theme-border/80 text-xs font-semibold transition-colors cursor-pointer shrink-0 flex items-center gap-1.5"
                       >
@@ -638,11 +785,11 @@ export const AssignmentsPage: React.FC = () => {
             </div>
 
             {/* Итог */}
-            <div className="px-5 pt-4 pb-2">
+            <div className="px-5 pt-4 pb-2 space-y-1">
               <p className="text-sm text-theme-text-sec">
                 Верно:{' '}
                 <span className="font-bold text-theme-text">
-                  {reviewSession.entries.filter(e => e.correct).length}
+                  {reviewSession.entries.filter(e => e.correct === true).length}
                 </span>{' '}
                 из{' '}
                 <span className="font-bold text-theme-text">
@@ -650,13 +797,16 @@ export const AssignmentsPage: React.FC = () => {
                 </span>{' '}
                 · Баллы:{' '}
                 <span className="font-bold text-theme-text">
-                  {reviewSession.entries.reduce((s, e) => s + e.score, 0)}
+                  {reviewSession.entries.reduce((s, e) => s + (e.score ?? 0), 0)}
                 </span>{' '}
                 /{' '}
                 <span className="font-bold text-theme-text">
-                  {reviewSession.entries.reduce((s, e) => s + e.maxScore, 0)}
+                  {reviewSession.entries.reduce((s, e) => s + (e.maxScore ?? 0), 0)}
                 </span>
               </p>
+              {reviewSession.note && (
+                <p className="text-xs text-amber-600 dark:text-amber-400">{reviewSession.note}</p>
+              )}
             </div>
 
             {/* Таблица */}
@@ -675,9 +825,17 @@ export const AssignmentsPage: React.FC = () => {
                   {reviewSession.entries.map(entry => (
                     <tr key={entry.position} className="border-b border-theme-border/50 hover:bg-theme-card/50 transition-colors">
                       <td className="py-2.5 pr-3 font-mono text-theme-text-sec">{entry.position}</td>
-                      <td className="py-2.5 pr-3 text-theme-text">ОГЭ {entry.taskId}</td>
+                      <td className="py-2.5 pr-3 text-theme-text">
+                        {entry.taskId > 0 ? `ОГЭ ${entry.taskId}` : '—'}
+                      </td>
                       <td className="py-2.5 pr-3 font-mono">
-                        <span className={entry.correct ? 'text-green-600 dark:text-green-400' : entry.userAnswer ? 'text-red-500 dark:text-red-400' : 'text-theme-text-muted italic'}>
+                        <span className={
+                          entry.correct === true
+                            ? 'text-green-600 dark:text-green-400'
+                            : entry.userAnswer
+                              ? (entry.correct === false ? 'text-red-500 dark:text-red-400' : 'text-theme-text')
+                              : 'text-theme-text-muted italic'
+                        }>
                           {entry.userAnswer || 'нет ответа'}
                         </span>
                       </td>
@@ -686,12 +844,19 @@ export const AssignmentsPage: React.FC = () => {
                       </td>
                       <td className="py-2.5">
                         <div className="flex items-center gap-1">
-                          {entry.correct
-                            ? <CheckCircle2 size={14} className="text-green-500 shrink-0" />
-                            : <XCircle size={14} className="text-red-400 shrink-0" />
-                          }
+                          {entry.correct === true ? (
+                            <CheckCircle2 size={14} className="text-green-500 shrink-0" />
+                          ) : entry.correct === false ? (
+                            <XCircle size={14} className="text-red-400 shrink-0" />
+                          ) : (
+                            <Minus size={14} className="text-theme-text-muted shrink-0" />
+                          )}
                           <span className="text-theme-text font-mono text-xs">
-                            {entry.score}/{entry.maxScore}
+                            {entry.score !== null && entry.maxScore !== null
+                              ? `${entry.score}/${entry.maxScore}`
+                              : entry.maxScore !== null
+                                ? `—/${entry.maxScore}`
+                                : '—'}
                           </span>
                         </div>
                       </td>

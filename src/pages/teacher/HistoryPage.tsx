@@ -143,9 +143,9 @@ export const TeacherHistoryPage: React.FC = () => {
                                 : null;
 
                       const scoreColor =
-                        s.score === s.max_score
+                        s.score !== null && s.max_score !== null && s.score === s.max_score
                           ? 'text-emerald-600 dark:text-emerald-400'
-                          : s.score > 0
+                          : s.score !== null && s.score > 0
                             ? 'text-yellow-600 dark:text-yellow-400'
                             : 'text-red-600 dark:text-red-400';
 
@@ -168,8 +168,16 @@ export const TeacherHistoryPage: React.FC = () => {
                           <td className="py-3.5 px-4 text-theme-text">
                             {s.mode === 'single' && s.task_type ? `№${s.task_type}` : '—'}
                           </td>
-                          <td className={`py-3.5 px-4 font-semibold ${scoreColor}`}>
-                            {s.score} / {s.max_score}
+                          <td className="py-3.5 px-4 font-semibold">
+                            {s.status === 'in_progress' ? (
+                              <span className="text-amber-600 dark:text-amber-400 font-medium">не завершена</span>
+                            ) : s.needs_scoring && s.score === null ? (
+                              <span className="text-amber-600 dark:text-amber-400">баллы считаются</span>
+                            ) : s.score !== null && s.max_score !== null ? (
+                              <span className={scoreColor}>{s.score} / {s.max_score}</span>
+                            ) : (
+                              <span className="text-theme-text-muted">—</span>
+                            )}
                           </td>
                           <td className="py-3.5 px-4 text-theme-text">{timeStr}</td>
                           <td className="py-3.5 px-4 text-theme-text">

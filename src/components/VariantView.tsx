@@ -36,6 +36,10 @@ import { getAnswerKey } from '../utils/answerKey';
 import { track } from '../utils/analytics';
 import { PrintDocument } from './PrintDocument';
 import { printDocument } from '../utils/print';
+import {
+  getVariantStorageKey,
+  LEGACY_VARIANT_SESSION_KEY,
+} from '../lib/pendingAssignmentStorage';
 
 // Exam countdown timer configuration
 export const EXAM_DURATION_SECONDS = 2 * 3600 + 30 * 60; // 2 hours 30 minutes = 9000s
@@ -94,6 +98,7 @@ export interface VariantInfo {
 }
 
 interface VariantViewProps {
+  userId?: string | null;
   onVariantInfoChange?: (info: VariantInfo) => void;
   onFinish?: (result: { score: number; maxScore: number; seed: string | null; timeSpentSeconds: number; answers: Record<string, unknown> }) => void;
 }
@@ -180,7 +185,7 @@ function getDisplayUserAnswer(taskId: number, rawAnswer: string): string | null 
   return trimmed ? trimmed : null;
 }
 
-export const VARIANT_STORAGE_KEY = 'oge:variant:v1';
+export const VARIANT_STORAGE_KEY = LEGACY_VARIANT_SESSION_KEY;
 
 export interface VariantSessionStateV1 {
   version: 1;
@@ -194,7 +199,7 @@ export interface VariantSessionStateV1 {
   isPaused?: boolean;
 }
 
-export function loadSavedVariantState(): {
+export function loadSavedVariantState(userId?: string | null): {
   code: string;
   variantConfig: VariantConfig;
   variantTasks: TaskInstance[];
@@ -207,8 +212,22 @@ export function loadSavedVariantState(): {
   isPaused: boolean;
 } | null {
   try {
-    if (typeof sessionStorage === 'undefined') return null;
-    const raw = sessionStorage.getItem(VARIANT_STORAGE_KEY);
+    const localKey = getVariantStorageKey(userId);
+    let raw: string | null = null;
+    let fromLegacySession = false;
+
+    if (typeof localStorage !== 'undefined') {
+      raw = localStorage.getItem(localKey);
+    }
+
+    if (!raw && typeof sessionStorage !== 'undefined') {
+      const legacyRaw = sessionStorage.getItem(VARIANT_STORAGE_KEY);
+      if (legacyRaw) {
+        raw = legacyRaw;
+        fromLegacySession = true;
+      }
+    }
+
     if (!raw) return null;
     const data = JSON.parse(raw);
     if (data && data.version === 1 && typeof data.code === 'string' && data.code.trim()) {
@@ -216,6 +235,20 @@ export function loadSavedVariantState(): {
       if (!cfg) {
         return null;
       }
+
+      if (fromLegacySession) {
+        try {
+          if (typeof localStorage !== 'undefined') {
+            localStorage.setItem(localKey, raw);
+          }
+          if (typeof sessionStorage !== 'undefined') {
+            sessionStorage.removeItem(VARIANT_STORAGE_KEY);
+          }
+        } catch {
+          // ignore migration storage error
+        }
+      }
+
       const tasks = buildVariant(cfg);
       const isSubmitted = Boolean(data.isSubmitted);
       const timeRemaining =
@@ -247,8 +280,8 @@ export function loadSavedVariantState(): {
   return null;
 }
 
-export function VariantView({ onVariantInfoChange, onFinish }: VariantViewProps) {
-  const savedVariant = useMemo(() => loadSavedVariantState(), []);
+export function VariantView({ userId, onVariantInfoChange, onFinish }: VariantViewProps) {
+  const savedVariant = useMemo(() => loadSavedVariantState(userId), [userId]);
 
   // Configured difficulties for each of the 16 tasks (default L1 or from saved variant)
   const [difficulties, setDifficulties] = useState<Difficulty[]>(
@@ -416,12 +449,16 @@ export function VariantView({ onVariantInfoChange, onFinish }: VariantViewProps)
     }
   }, [variantConfig, variantTasks, expandedTasks, onVariantInfoChange]);
 
-  // Save variant state to sessionStorage
+  // Save variant state to user-scoped localStorage
   useEffect(() => {
     try {
-      if (typeof sessionStorage === 'undefined') return;
+      if (typeof localStorage === 'undefined') return;
+      const localKey = getVariantStorageKey(userId);
       if (!variantConfig) {
-        sessionStorage.removeItem(VARIANT_STORAGE_KEY);
+        localStorage.removeItem(localKey);
+        if (typeof sessionStorage !== 'undefined') {
+          sessionStorage.removeItem(VARIANT_STORAGE_KEY);
+        }
         return;
       }
       const code = encodeVariant(variantConfig);
@@ -436,11 +473,11 @@ export function VariantView({ onVariantInfoChange, onFinish }: VariantViewProps)
         finalElapsedSeconds,
         isPaused,
       };
-      sessionStorage.setItem(VARIANT_STORAGE_KEY, JSON.stringify(stateToSave));
+      localStorage.setItem(localKey, JSON.stringify(stateToSave));
     } catch {
       // ignore
     }
-  }, [variantConfig, taskStates, isSubmitted, expandedTasks, showConfigPanel, timeRemaining, finalElapsedSeconds, isPaused]);
+  }, [userId, variantConfig, taskStates, isSubmitted, expandedTasks, showConfigPanel, timeRemaining, finalElapsedSeconds, isPaused]);
 
   // Pause / Resume handler
   const handleTogglePause = () => {

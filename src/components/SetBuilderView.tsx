@@ -53,7 +53,11 @@ export interface SetInfo {
 export interface SetBuilderViewProps {
   onSetInfoChange?: (info: SetInfo) => void;
   onFinish?: (result: { score: number; maxScore: number; seed: string | null; timeSpentSeconds: number; answers: Record<string, unknown> }) => void;
-  onAnswerChange?: (answers: Record<string, string>, elapsedSeconds: number) => void;
+  onAnswerChange?: (
+    answers: Record<string, string>,
+    elapsedSeconds: number,
+    taskIdsByPos?: Record<number, number>
+  ) => void;
   onCreateAssignment?: (params: { title: string; seed: string; setConfig: Record<string, unknown> }) => void;
   assignmentCode?: string;       // код набора из ДЗ
   assignmentTitle?: string;      // название ДЗ
@@ -335,10 +339,14 @@ export function SetBuilderView({
   const savedState = useMemo(() => loadSavedSetState(), []);
   const initialAnswersAppliedRef = useRef(false);
   const initialElapsedAppliedRef = useRef(false);
+  const userEditedRef = useRef(false);
+  const loadedAssignmentCodeRef = useRef<string | null>(null);
+  const assignmentCodeRef = useRef(assignmentCode);
+  assignmentCodeRef.current = assignmentCode;
   const initialAnswersRef = useRef(initialAnswers);
-  useEffect(() => { initialAnswersRef.current = initialAnswers; }, [initialAnswers]);
+  initialAnswersRef.current = initialAnswers;
   const initialElapsedRef = useRef(initialElapsed);
-  useEffect(() => { initialElapsedRef.current = initialElapsed; }, [initialElapsed]);
+  initialElapsedRef.current = initialElapsed;
   const onInitialAnswersAppliedRef = useRef(onInitialAnswersApplied);
   useEffect(() => { onInitialAnswersAppliedRef.current = onInitialAnswersApplied; }, [onInitialAnswersApplied]);
   const onElapsedChangeRef = useRef(onElapsedChange);
@@ -383,29 +391,37 @@ export function SetBuilderView({
   const [showConfirmModal, setShowConfirmModal] = useState<boolean>(false);
   const [showFeaturesModal, setShowFeaturesModal] = useState<boolean>(false);
   const [buildNonce, setBuildNonce] = useState<number>(0);
+  const [readyAssignmentCode, setReadyAssignmentCode] = useState<string | null>(null);
+
+  // User input answers inside the preview (position -> answer)
+  const [userAnswers, setUserAnswers] = useState<Record<number, string>>(() => savedState?.userAnswers ?? {});
+
+  const taskIdsByPos = useMemo(() => {
+    const map: Record<number, number> = {};
+    for (const entry of builtEntries) {
+      map[entry.position] = entry.taskId;
+    }
+    return map;
+  }, [builtEntries]);
 
   useEffect(() => {
+    if (assignmentCode && readyAssignmentCode !== assignmentCode) {
+      return;
+    }
     const answers = initialAnswersRef.current;
     const elapsed = initialElapsedRef.current;
 
-    // Восстановить таймер всегда если есть сохранённое время
-    if (elapsed !== undefined && elapsed > 0) {
+    if (!userEditedRef.current && elapsed !== undefined && elapsed > 0) {
       setElapsedSeconds(elapsed);
-      initialElapsedAppliedRef.current = true;
-    } else {
-      initialElapsedAppliedRef.current = true;
     }
+    initialElapsedAppliedRef.current = true;
 
-    // Восстановить ответы только если не применялись ранее
-    if (!initialAnswersAppliedRef.current && answers && Object.keys(answers).length > 0) {
+    if (!initialAnswersAppliedRef.current && !userEditedRef.current && answers && Object.keys(answers).length > 0) {
       setUserAnswers(answers);
       initialAnswersAppliedRef.current = true;
       onInitialAnswersAppliedRef.current?.();
     }
-  }, [buildNonce]);
-
-  // User input answers inside the preview (position -> answer)
-  const [userAnswers, setUserAnswers] = useState<Record<number, string>>(() => savedState?.userAnswers ?? {});
+  }, [buildNonce, initialAnswers, initialElapsed, assignmentCode, readyAssignmentCode]);
 
   const elapsedSecondsRef = useRef(elapsedSeconds);
   useEffect(() => {
@@ -418,14 +434,17 @@ export function SetBuilderView({
   }, [onAnswerChange]);
 
   useEffect(() => {
-    if (onAnswerChangeRef.current) {
-      const stringAnswers: Record<string, string> = {};
-      for (const [k, v] of Object.entries(userAnswers)) {
-        stringAnswers[String(k)] = v;
-      }
-      onAnswerChangeRef.current(stringAnswers, elapsedSecondsRef.current);
+    if (!onAnswerChangeRef.current) return;
+    // В режиме ДЗ не перезаписываем черновик пустым объектом до ручного редактирования или применения начальных ответов
+    if (isAssignmentMode && !userEditedRef.current && Object.keys(userAnswers).length === 0) {
+      return;
     }
-  }, [userAnswers]);
+    const stringAnswers: Record<string, string> = {};
+    for (const [k, v] of Object.entries(userAnswers)) {
+      stringAnswers[String(k)] = v;
+    }
+    onAnswerChangeRef.current(stringAnswers, elapsedSecondsRef.current, taskIdsByPos);
+  }, [userAnswers, isAssignmentMode, taskIdsByPos]);
 
   // Panel check & solution states (position -> { submitted, showSolution, result })
   const [panelStates, setPanelStates] = useState<Record<number, TaskPanelCheckState>>(
@@ -835,29 +854,47 @@ export function SetBuilderView({
     setBuiltTitle(targetTitle);
     setHasBuilt(true);
     resetSessionProgress();
+    if (assignmentCodeRef.current && raw === assignmentCodeRef.current.trim()) {
+      setReadyAssignmentCode(assignmentCodeRef.current);
+    }
   };
 
   useEffect(() => {
     if (assignmentCode && !isFinished) {
+      if (loadedAssignmentCodeRef.current === assignmentCode) {
+        return;
+      }
+      loadedAssignmentCodeRef.current = assignmentCode;
+      setReadyAssignmentCode(null);
+      userEditedRef.current = false;
+      initialAnswersAppliedRef.current = false;
+      initialElapsedAppliedRef.current = false;
       setInputCode(assignmentCode);
       const timer = setTimeout(() => {
         handleLoadFromCode(assignmentCode);
       }, 50);
       return () => clearTimeout(timer);
+    } else if (!assignmentCode) {
+      loadedAssignmentCodeRef.current = null;
+      setReadyAssignmentCode(null);
     }
-  }, [assignmentCode]);
+  }, [assignmentCode, isFinished]);
 
   useEffect(() => {
     const handleLoadSetCode = (e: Event) => {
       const code = (e as CustomEvent).detail?.code;
-      if (code) {
-        setInputCode(code);
-        setSeedFromLoadedCode(code);
-        setTimeout(() => {
-          handleLoadFromCode(code);
-          localStorage.removeItem('pendingSetCode');
-        }, 100);
+      if (!code) return;
+      // Если этот код уже загружается/загружен через prop assignmentCode, не сбрасываем прогресс повторно
+      if (assignmentCodeRef.current && code === assignmentCodeRef.current && loadedAssignmentCodeRef.current === code) {
+        return;
       }
+      loadedAssignmentCodeRef.current = code;
+      setInputCode(code);
+      setSeedFromLoadedCode(code);
+      setTimeout(() => {
+        handleLoadFromCode(code);
+        localStorage.removeItem('pendingSetCode');
+      }, 100);
     };
     window.addEventListener('loadSetCode', handleLoadSetCode);
     return () => window.removeEventListener('loadSetCode', handleLoadSetCode);
@@ -2095,6 +2132,7 @@ export function SetBuilderView({
                   onAnswerChange={(val: string) => {
                     setActivePosition(entry.position);
                     if (isFinished) return;
+                    userEditedRef.current = true;
                     setUserAnswers((prev) => ({
                       ...prev,
                       [entry.position]: val,

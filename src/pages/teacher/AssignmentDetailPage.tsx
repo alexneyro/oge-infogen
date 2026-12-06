@@ -12,11 +12,11 @@ import {
   Eye,
   X,
   Download,
+  Minus,
 } from 'lucide-react';
 import { supabase } from '../../lib/supabase';
 import { useAuth } from '../../hooks/useAuth';
 import { decodeSetShort, buildSet } from '../../set';
-import { getAnswerKey } from '../../utils/answerKey';
 import { getTaskById } from '../../tasks';
 import { exportStyledWorkbook, fetchAllPages } from '../../lib/exportXlsx';
 import {
@@ -24,21 +24,18 @@ import {
   AssignmentExportEntry,
   buildAssignmentSheets,
 } from '../../utils/assignmentExport';
-
-interface ReviewEntry {
-  position: number;
-  taskId: number;
-  userAnswer: string;
-  correct: boolean;
-  score: number;
-  maxScore: number;
-  expectedDisplay: string;
-  taskData: unknown;
-}
+import { teacherSetSessionScore } from '../../lib/sessions';
+import {
+  buildReviewEntriesFromAnswers,
+  getUnscoredTasksNote,
+  type ReviewEntry,
+} from '../../utils/sessionAnswers';
+import { scoreSessionFromAnswers } from '../../utils/sessionScoring';
 
 interface ReviewSession {
   title: string;
   entries: ReviewEntry[];
+  note: string | null;
 }
 
 export interface StudentResult {
@@ -53,6 +50,8 @@ export interface StudentResult {
   is_submitted: boolean;
   attempts: number;
   best_session_id?: string | null;
+  needs_scoring?: boolean;
+  unscored_note?: string | null;
 }
 
 export interface AssignmentDetail {
@@ -128,43 +127,12 @@ export const AssignmentDetailPage: React.FC = () => {
 
       if (error || !data) return;
 
-      const answers: Record<string, unknown> = data.answers ?? {};
-      const variantSeed: string | null = data.variant_seed ?? null;
-
-      const entries: ReviewEntry[] = [];
-
-      for (const [posStr, val] of Object.entries(answers)) {
-        if (typeof val !== 'object' || val === null) continue;
-        const a = val as { answer: string; correct: boolean; score: number; maxScore: number; taskId: number; };
-        if (!('taskId' in a)) continue;
-        entries.push({
-          position: Number(posStr),
-          taskId: a.taskId,
-          userAnswer: a.answer ?? '',
-          correct: a.correct,
-          score: a.score,
-          maxScore: a.maxScore,
-          expectedDisplay: '—',
-          taskData: null,
-        });
-      }
-
-      if (variantSeed) {
-        const cfg = decodeSetShort(variantSeed);
-        if (cfg) {
-          const { entries: builtEntries } = buildSet(cfg);
-          for (const re of entries) {
-            const be = builtEntries.find(e => e.position === re.position);
-            if (be) {
-              re.taskData = be.taskData;
-              re.expectedDisplay = getAnswerKey(be.taskId, be.taskData).display;
-            }
-          }
-        }
-      }
-
-      entries.sort((a, b) => a.position - b.position);
-      setReviewSession({ title, entries });
+      const entries = buildReviewEntriesFromAnswers(
+        data.answers,
+        data.variant_seed || setCode || null
+      );
+      const note = getUnscoredTasksNote(data.answers);
+      setReviewSession({ title, entries, note });
     } finally {
       setReviewLoading(false);
     }
@@ -172,6 +140,88 @@ export const AssignmentDetailPage: React.FC = () => {
 
   useEffect(() => {
     if (!assignmentId) return;
+    let cancelled = false;
+
+    const scorePendingResults = async (
+      initialResults: StudentResult[],
+      assignmentSetCode: string | undefined
+    ) => {
+      const pending = initialResults.filter(
+        (r) =>
+          r.is_submitted &&
+          r.needs_scoring &&
+          r.score === null &&
+          typeof r.best_session_id === 'string' &&
+          r.best_session_id.length > 0
+      );
+      if (pending.length === 0) return;
+
+      for (const item of pending) {
+        if (cancelled) return;
+        const sessionId = item.best_session_id!;
+
+        const { data: detail, error: detailErr } = await (supabase as any)
+          .from('sessions')
+          .select('answers, variant_seed')
+          .eq('id', sessionId)
+          .maybeSingle();
+
+        if (cancelled || detailErr || !detail) continue;
+
+        const effectiveSetCode =
+          typeof assignmentSetCode === 'string' && assignmentSetCode.trim()
+            ? assignmentSetCode.trim()
+            : detail.variant_seed;
+
+        const scored = scoreSessionFromAnswers({
+          setCode: effectiveSetCode,
+          rawAnswers: detail.answers,
+        });
+        if (!scored.ok) continue;
+
+        const updatedOk = await teacherSetSessionScore(
+          sessionId,
+          scored.score,
+          scored.maxScore,
+          scored.answers
+        );
+
+        let finalScore: number | null = updatedOk ? scored.score : null;
+        let finalMaxScore: number | null = updatedOk ? scored.maxScore : null;
+        let finalNeedsScoring = !updatedOk;
+        let finalNote: string | null = scored.noteLabel;
+
+        if (!updatedOk) {
+          const { data: reread } = await (supabase as any)
+            .from('sessions')
+            .select('score, max_score, needs_scoring, answers')
+            .eq('id', sessionId)
+            .maybeSingle();
+          if (reread && reread.score !== null && reread.score !== undefined) {
+            finalScore = reread.score;
+            finalMaxScore = reread.max_score ?? scored.maxScore;
+            finalNeedsScoring = Boolean(reread.needs_scoring);
+            finalNote = getUnscoredTasksNote(reread.answers) ?? scored.noteLabel;
+          }
+        }
+
+        if (!cancelled && finalScore !== null) {
+          setResults((prev) =>
+            prev.map((row) =>
+              row.best_session_id === sessionId
+                ? {
+                    ...row,
+                    score: finalScore,
+                    max_score: finalMaxScore,
+                    needs_scoring: finalNeedsScoring,
+                    unscored_note: finalNote,
+                  }
+                : row
+            )
+          );
+        }
+      }
+    };
 
     const loadData = async () => {
       setLoading(true);
@@ -202,6 +252,7 @@ export const AssignmentDetailPage: React.FC = () => {
           created_at: assignRow.created_at,
           set_config: assignRow.set_config,
         };
+        if (cancelled) return;
         setAssignment(detail);
 
         // b) запрос всех учеников класса
@@ -225,10 +276,10 @@ export const AssignmentDetailPage: React.FC = () => {
           targetMembers = targetMembers.filter((m: any) => targetIdSet.has(m.student_id));
         }
 
-        // c) запрос сессий
+        // c) запрос сессий (сохраняем двойной .order() для совместимости с тестами)
         const { data: sessionRows, error: sessionErr } = await (supabase as any)
           .from('sessions')
-          .select('user_id, id, score, max_score, time_spent_seconds, created_at, status')
+          .select('user_id, id, score, max_score, time_spent_seconds, created_at, status, needs_scoring')
           .eq('assignment_id', assignmentId)
           .order('created_at', { ascending: true })
           .order('id', { ascending: true });
@@ -247,7 +298,8 @@ export const AssignmentDetailPage: React.FC = () => {
           const sessions = sessionsByUser.get(m.student_id) || [];
           const completedSessions = sessions.filter((s: any) => s.status === 'completed');
           const best = completedSessions.reduce(
-            (prev: any, curr: any) => (prev && prev.score >= curr.score ? prev : curr),
+            (prev: any, curr: any) =>
+              prev && (prev.score ?? -1) >= (curr.score ?? -1) ? prev : curr,
             null
           );
           return {
@@ -262,19 +314,32 @@ export const AssignmentDetailPage: React.FC = () => {
             is_submitted: completedSessions.length > 0,
             attempts: completedSessions.length,
             best_session_id: best?.id ?? null,
+            needs_scoring: Boolean(best?.needs_scoring),
+            unscored_note: null,
           };
         });
 
+        if (cancelled) return;
         setResults(merged);
+        void scorePendingResults(
+          merged,
+          detail.set_config?.code as string | undefined
+        );
       } catch (e: any) {
+        if (cancelled) return;
         console.error('Error loading assignment details:', e);
         setError(e?.message || 'Ошибка загрузки результатов задания');
       } finally {
-        setLoading(false);
+        if (!cancelled) {
+          setLoading(false);
+        }
       }
     };
 
     loadData();
+    return () => {
+      cancelled = true;
+    };
   }, [assignmentId, user?.id]);
 
   const totalStudents = results.length;
@@ -561,11 +626,20 @@ export const AssignmentDetailPage: React.FC = () => {
                           )}
                         </td>
                         <td className="py-3.5 px-4 font-semibold text-theme-text">
-                          {result.is_submitted && result.score !== null && result.max_score !== null ? (
-                            <span className="inline-flex items-center space-x-1">
-                              <Trophy className="w-3.5 h-3.5 text-amber-500" />
-                              <span>{result.score}/{result.max_score}</span>
-                            </span>
+                          {result.is_submitted && result.needs_scoring && result.score === null ? (
+                            <span className="text-amber-600 dark:text-amber-400">баллы считаются</span>
+                          ) : result.is_submitted && result.score !== null && result.max_score !== null ? (
+                            <div>
+                              <span className="inline-flex items-center space-x-1">
+                                <Trophy className="w-3.5 h-3.5 text-amber-500" />
+                                <span>{result.score}/{result.max_score}</span>
+                              </span>
+                              {result.unscored_note && (
+                                <span className="block text-[11px] font-normal text-theme-text-muted">
+                                  {result.unscored_note}
+                                </span>
+                              )}
+                            </div>
                           ) : (
                             '—'
                           )}
@@ -635,10 +709,28 @@ export const AssignmentDetailPage: React.FC = () => {
                 </button>
               </div>
             </div>
-            <div className="px-5 pt-4 pb-2">
+            <div className="px-5 pt-4 pb-2 space-y-1">
               <p className="text-sm text-theme-text-sec">
-                Верно: <span className="font-bold text-theme-text">{reviewSession.entries.filter(e => e.correct).length}</span> из <span className="font-bold text-theme-text">{reviewSession.entries.length}</span> · Баллы: <span className="font-bold text-theme-text">{reviewSession.entries.reduce((s, e) => s + e.score, 0)}</span> / <span className="font-bold text-theme-text">{reviewSession.entries.reduce((s, e) => s + e.maxScore, 0)}</span>
+                Верно:{' '}
+                <span className="font-bold text-theme-text">
+                  {reviewSession.entries.filter(e => e.correct === true).length}
+                </span>{' '}
+                из{' '}
+                <span className="font-bold text-theme-text">
+                  {reviewSession.entries.length}
+                </span>{' '}
+                · Баллы:{' '}
+                <span className="font-bold text-theme-text">
+                  {reviewSession.entries.reduce((s, e) => s + (e.score ?? 0), 0)}
+                </span>{' '}
+                /{' '}
+                <span className="font-bold text-theme-text">
+                  {reviewSession.entries.reduce((s, e) => s + (e.maxScore ?? 0), 0)}
+                </span>
               </p>
+              {reviewSession.note && (
+                <p className="text-xs text-amber-600 dark:text-amber-400">{reviewSession.note}</p>
+              )}
             </div>
             <div className="px-5 pb-5 overflow-x-auto">
               <table className="w-full text-sm">
@@ -655,20 +747,37 @@ export const AssignmentDetailPage: React.FC = () => {
                   {reviewSession.entries.map(entry => (
                     <tr key={entry.position} className="border-b border-theme-border/50 hover:bg-theme-card/50 transition-colors">
                       <td className="py-2.5 pr-3 font-mono text-theme-text-sec">{entry.position}</td>
-                      <td className="py-2.5 pr-3 text-theme-text">ОГЭ {entry.taskId}</td>
+                      <td className="py-2.5 pr-3 text-theme-text">
+                        {entry.taskId > 0 ? `ОГЭ ${entry.taskId}` : '—'}
+                      </td>
                       <td className="py-2.5 pr-3 font-mono">
-                        <span className={entry.correct ? 'text-green-600 dark:text-green-400' : entry.userAnswer ? 'text-red-500 dark:text-red-400' : 'text-theme-text-muted italic'}>
+                        <span className={
+                          entry.correct === true
+                            ? 'text-green-600 dark:text-green-400'
+                            : entry.userAnswer
+                              ? (entry.correct === false ? 'text-red-500 dark:text-red-400' : 'text-theme-text')
+                              : 'text-theme-text-muted italic'
+                        }>
                           {entry.userAnswer || 'нет ответа'}
                         </span>
                       </td>
                       <td className="py-2.5 pr-3 font-mono text-theme-text-sec">{entry.expectedDisplay}</td>
                       <td className="py-2.5">
                         <div className="flex items-center gap-1">
-                          {entry.correct
-                            ? <CheckCircle2 size={14} className="text-green-500 shrink-0" />
-                            : <XCircle size={14} className="text-red-400 shrink-0" />
-                          }
-                          <span className="text-theme-text font-mono text-xs">{entry.score}/{entry.maxScore}</span>
+                          {entry.correct === true ? (
+                            <CheckCircle2 size={14} className="text-green-500 shrink-0" />
+                          ) : entry.correct === false ? (
+                            <XCircle size={14} className="text-red-400 shrink-0" />
+                          ) : (
+                            <Minus size={14} className="text-theme-text-muted shrink-0" />
+                          )}
+                          <span className="text-theme-text font-mono text-xs">
+                            {entry.score !== null && entry.maxScore !== null
+                              ? `${entry.score}/${entry.maxScore}`
+                              : entry.maxScore !== null
+                                ? `—/${entry.maxScore}`
+                                : '—'}
+                          </span>
                         </div>
                       </td>
                     </tr>

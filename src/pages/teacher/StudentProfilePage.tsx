@@ -1,10 +1,9 @@
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
-import { ArrowLeft, KeyRound, Copy, ChevronDown, Zap, FileText, Layers, ClipboardList, Eye, Users, CheckCircle2, XCircle, X, Check, Pencil } from 'lucide-react';
+import { ArrowLeft, KeyRound, Copy, ChevronDown, Zap, FileText, Layers, ClipboardList, Eye, Users, CheckCircle2, XCircle, X, Check, Pencil, Minus } from 'lucide-react';
 import { supabase } from '../../lib/supabase';
 import { fetchAllPages } from '../../lib/fetchAllPages';
-import { decodeSetShort, buildSet } from '../../set';
-import { getAnswerKey } from '../../utils/answerKey';
+import { teacherSetSessionScore } from '../../lib/sessions';
 import {
   aggregateTaskStats,
   StatsFilter,
@@ -16,6 +15,12 @@ import {
   CATEGORY_FILTERS,
   getSessionCategory,
 } from '../../utils/sessionCategory';
+import {
+  buildReviewEntriesFromAnswers,
+  getUnscoredTasksNote,
+  type ReviewEntry,
+} from '../../utils/sessionAnswers';
+import { scoreSessionFromAnswers } from '../../utils/sessionScoring';
 import { RenameNameModal } from '../../components/RenameNameModal';
 
 const PAGE_SIZE = 50;
@@ -47,17 +52,9 @@ interface StudentAssignment {
   best_session_id: string | null;
   in_progress_session_id?: string | null;
   assignment_type?: 'homework' | 'classwork';
-}
-
-interface ReviewEntry {
-  position: number;
-  taskId: number;
-  userAnswer: string;
-  correct: boolean;
-  score: number;
-  maxScore: number;
-  expectedDisplay: string;
-  taskData: any;
+  set_code?: string | null;
+  needs_scoring?: boolean;
+  unscored_note?: string | null;
 }
 
 export const StudentProfilePage: React.FC = () => {
@@ -81,7 +78,7 @@ export const StudentProfilePage: React.FC = () => {
     loading: sessionsLoading,
     error: sessionsError,
     reload: reloadSessions,
-  } = useSessionHistory(studentId, activeTab === 'history');
+  } = useSessionHistory(studentId, activeTab === 'history', { role: 'teacher' });
   const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
   const [enabledCategories, setEnabledCategories] = useState<Set<HistoryCategory>>(
     () => new Set<HistoryCategory>(['trainer', 'variant', 'homework', 'classwork', 'mock'])
@@ -90,10 +87,19 @@ export const StudentProfilePage: React.FC = () => {
     title: string;
     entries: ReviewEntry[];
     seed: string | null;
+    note: string | null;
   } | null>(null);
   const [reviewLoading, setReviewLoading] = useState(false);
   const [seedCopied, setSeedCopied] = useState(false);
   const [isRenameOpen, setIsRenameOpen] = useState(false);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const toggleCategory = (cat: HistoryCategory) => {
     setEnabledCategories((prev) => {
@@ -136,7 +142,7 @@ export const StudentProfilePage: React.FC = () => {
       const allSessionRows = await fetchAllPages<any>((from, to) =>
         (supabase as any)
           .from('sessions')
-          .select('answers, mode, assignment_id, assignments(assignment_type)')
+          .select('answers, mode, status, assignment_id, assignments(assignment_type)')
           .eq('user_id', studentId)
           .order('created_at', { ascending: false })
           .order('id', { ascending: false })
@@ -147,6 +153,7 @@ export const StudentProfilePage: React.FC = () => {
         allSessionRows.map((row: any) => ({
           answers: row.answers ?? {},
           mode: row.mode ?? null,
+          status: row.status ?? null,
           assignment_id: row.assignment_id ?? null,
           assignment_type: (row.assignments as any)?.assignment_type ?? null,
         }))
@@ -172,7 +179,7 @@ export const StudentProfilePage: React.FC = () => {
         .eq('student_id', studentId)
         .single();
 
-      if (data && data.profiles) {
+      if (data && data.profiles && mountedRef.current) {
         setStudent({
           id: data.profiles.id,
           first_name: data.profiles.first_name || '',
@@ -190,7 +197,7 @@ export const StudentProfilePage: React.FC = () => {
         // a) получить ДЗ класса с учётом audience
         const { data: assignmentRows, error: assignErr } = await (supabase as any)
           .from('assignments')
-          .select('id, title, is_active, due_date, max_attempts, created_at, assignment_type, audience')
+          .select('id, title, is_active, due_date, max_attempts, created_at, assignment_type, audience, set_config')
           .eq('class_id', classId)
           .order('created_at', { ascending: false });
 
@@ -223,7 +230,7 @@ export const StudentProfilePage: React.FC = () => {
         if (assignmentIds.length > 0) {
           const { data: sData, error: sessionsErr } = await (supabase as any)
             .from('sessions')
-            .select('id, assignment_id, score, max_score, created_at, status')
+            .select('id, assignment_id, score, max_score, created_at, status, needs_scoring')
             .eq('user_id', studentId)
             .in('assignment_id', assignmentIds)
             .order('created_at', { ascending: true })
@@ -242,13 +249,16 @@ export const StudentProfilePage: React.FC = () => {
         }
 
         const merged: StudentAssignment[] = visibleAssignmentRows.map((a: any) => {
-          const sessions = sessionsByAssignment.get(a.id) || [];
-          const completedSessions = sessions.filter((s: any) => s.status === 'completed');
-          const inProgressSession = sessions.find((s: any) => s.status === 'in_progress');
+          const aSessions = sessionsByAssignment.get(a.id) || [];
+          const completedSessions = aSessions.filter((s: any) => s.status === 'completed');
+          const inProgressSession = aSessions.find((s: any) => s.status === 'in_progress');
           const best = completedSessions.reduce(
-            (prev: any, curr: any) => (prev && prev.score >= curr.score ? prev : curr),
+            (prev: any, curr: any) =>
+              prev && (prev.score ?? -1) >= (curr.score ?? -1) ? prev : curr,
             null
           );
+          const rawCode = a.set_config?.code;
+          const setCode = typeof rawCode === 'string' && rawCode.trim() ? rawCode.trim() : null;
           return {
             id: a.id,
             title: a.title,
@@ -258,28 +268,114 @@ export const StudentProfilePage: React.FC = () => {
             created_at: a.created_at,
             is_submitted: completedSessions.length > 0,
             in_progress: !completedSessions.length && !!inProgressSession,
-            score: best ? best.score : null,
-            max_score: best ? best.max_score : null,
+            score: best ? (best.score ?? null) : null,
+            max_score: best ? (best.max_score ?? null) : null,
             progress_score: inProgressSession?.score ?? null,
             progress_max_score: inProgressSession?.max_score ?? null,
             attempts: completedSessions.length,
             best_session_id: best ? (best.id ?? null) : null,
             in_progress_session_id: inProgressSession ? (inProgressSession.id ?? null) : null,
             assignment_type: a.assignment_type ?? 'homework',
+            set_code: setCode,
+            needs_scoring: Boolean(best?.needs_scoring),
+            unscored_note: null,
           };
         });
 
-        setAssignments(merged);
+        if (mountedRef.current) {
+          setAssignments(merged);
+        }
+
+        // d) досчёт просроченных завершённых работ через RPC teacher_set_session_score
+        const pendingToScore = merged.filter(
+          (a) =>
+            a.is_submitted &&
+            a.needs_scoring &&
+            a.score === null &&
+            Boolean(a.best_session_id)
+        );
+        let anyUpdated = false;
+        for (const item of pendingToScore) {
+          if (!mountedRef.current) break;
+          const sessionId = item.best_session_id!;
+          const { data: detail, error: detailErr } = await (supabase as any)
+            .from('sessions')
+            .select('answers, variant_seed')
+            .eq('id', sessionId)
+            .maybeSingle();
+
+          if (!mountedRef.current || detailErr || !detail) continue;
+
+          const effectiveSetCode = item.set_code || detail.variant_seed || null;
+          const scored = scoreSessionFromAnswers({
+            setCode: effectiveSetCode,
+            rawAnswers: detail.answers,
+          });
+          if (!scored.ok) continue;
+
+          const ok = await teacherSetSessionScore(
+            sessionId,
+            scored.score,
+            scored.maxScore,
+            scored.answers
+          );
+
+          let finalScore: number | null = ok ? scored.score : null;
+          let finalMaxScore: number | null = ok ? scored.maxScore : null;
+          let finalNeedsScoring = !ok;
+          let finalNote: string | null = scored.noteLabel;
+
+          if (!ok) {
+            const { data: reread } = await (supabase as any)
+              .from('sessions')
+              .select('score, max_score, needs_scoring, answers')
+              .eq('id', sessionId)
+              .maybeSingle();
+            if (reread && reread.score !== null && reread.score !== undefined) {
+              finalScore = reread.score;
+              finalMaxScore = reread.max_score ?? scored.maxScore;
+              finalNeedsScoring = Boolean(reread.needs_scoring);
+              finalNote = getUnscoredTasksNote(reread.answers) ?? scored.noteLabel;
+            }
+          } else {
+            anyUpdated = true;
+          }
+
+          if (mountedRef.current && finalScore !== null) {
+            setAssignments((prev) =>
+              prev.map((row) =>
+                row.best_session_id === sessionId
+                  ? {
+                      ...row,
+                      score: finalScore,
+                      max_score: finalMaxScore,
+                      needs_scoring: finalNeedsScoring,
+                      unscored_note: finalNote,
+                    }
+                  : row
+              )
+            );
+          }
+        }
+
+        if (anyUpdated && mountedRef.current) {
+          await loadStats();
+          return;
+        }
       } catch {
-        setAssignmentsError('Не удалось загрузить задания');
-        setAssignments([]);
+        if (mountedRef.current) {
+          setAssignmentsError('Не удалось загрузить задания');
+          setAssignments([]);
+        }
       } finally {
-        setAssignmentsLoading(false);
+        if (mountedRef.current) {
+          setAssignmentsLoading(false);
+        }
       }
 
       await loadStats();
     } finally {
-      if (withSpinner) {
+      if (withSpinner && mountedRef.current) {
         setLoading(false);
       }
     }
@@ -328,7 +424,11 @@ export const StudentProfilePage: React.FC = () => {
 
   const joinedDate = new Date(student.joined_at).toLocaleDateString('ru-RU');
 
-  const openReviewBySessionId = async (sessionId: string, title: string) => {
+  const openReviewBySessionId = async (
+    sessionId: string,
+    title: string,
+    fallbackSetCode?: string | null
+  ) => {
     setReviewLoading(true);
     try {
       const { data, error } = await (supabase as any)
@@ -339,50 +439,10 @@ export const StudentProfilePage: React.FC = () => {
 
       if (error || !data) return;
 
-      const answers: Record<string, unknown> = data.answers ?? {};
-      const variantSeed: string | null = data.variant_seed ?? null;
-
-      const entries: ReviewEntry[] = [];
-
-      for (const [posStr, val] of Object.entries(answers)) {
-        if (typeof val !== 'object' || val === null) continue;
-        const a = val as {
-          answer: string;
-          correct: boolean;
-          score: number;
-          maxScore: number;
-          taskId: number;
-        };
-        if (!('taskId' in a)) continue;
-
-        entries.push({
-          position: Number(posStr),
-          taskId: a.taskId,
-          userAnswer: a.answer ?? '',
-          correct: a.correct,
-          score: a.score,
-          maxScore: a.maxScore,
-          expectedDisplay: '—',
-          taskData: null,
-        });
-      }
-
-      if (variantSeed) {
-        const cfg = decodeSetShort(variantSeed);
-        if (cfg) {
-          const { entries: builtEntries } = buildSet(cfg);
-          for (const re of entries) {
-            const be = builtEntries.find(e => e.position === re.position);
-            if (be) {
-              re.taskData = be.taskData;
-              re.expectedDisplay = getAnswerKey(be.taskId, be.taskData).display;
-            }
-          }
-        }
-      }
-
-      entries.sort((a, b) => a.position - b.position);
-      setReviewSession({ title, entries, seed: variantSeed });
+      const effectiveSeed: string | null = data.variant_seed ?? fallbackSetCode ?? null;
+      const entries = buildReviewEntriesFromAnswers(data.answers, effectiveSeed);
+      const note = getUnscoredTasksNote(data.answers);
+      setReviewSession({ title, entries, seed: data.variant_seed ?? null, note });
     } finally {
       setReviewLoading(false);
     }
@@ -610,8 +670,17 @@ export const StudentProfilePage: React.FC = () => {
                             )}
                           </td>
                           <td className="py-3.5 px-4 font-semibold text-theme-text">
-                            {a.is_submitted && a.score !== null && a.max_score !== null ? (
-                              `${a.score}/${a.max_score}`
+                            {a.is_submitted && a.needs_scoring && a.score === null ? (
+                              <span className="text-amber-600 dark:text-amber-400">баллы считаются</span>
+                            ) : a.is_submitted && a.score !== null && a.max_score !== null ? (
+                              <div>
+                                <span>{a.score}/{a.max_score}</span>
+                                {a.unscored_note && (
+                                  <span className="block text-[11px] font-normal text-theme-text-muted">
+                                    {a.unscored_note}
+                                  </span>
+                                )}
+                              </div>
                             ) : a.in_progress && a.progress_score !== null && a.progress_max_score !== null ? (
                               <span className="text-amber-600 dark:text-amber-400 font-medium">
                                 {a.progress_score}/{a.progress_max_score} ⚠️
@@ -631,7 +700,7 @@ export const StudentProfilePage: React.FC = () => {
                           <td className="py-3.5 px-2">
                             {(a.is_submitted && a.best_session_id) ? (
                               <button
-                                onClick={() => openReviewBySessionId(a.best_session_id!, a.title)}
+                                onClick={() => openReviewBySessionId(a.best_session_id!, a.title, a.set_code)}
                                 disabled={reviewLoading}
                                 className="flex items-center gap-1 text-xs text-indigo-500 hover:text-indigo-700 disabled:opacity-40 transition-colors cursor-pointer"
                                 title="Посмотреть ответы"
@@ -641,7 +710,7 @@ export const StudentProfilePage: React.FC = () => {
                               </button>
                             ) : (a.in_progress && a.in_progress_session_id) ? (
                               <button
-                                onClick={() => openReviewBySessionId(a.in_progress_session_id!, a.title)}
+                                onClick={() => openReviewBySessionId(a.in_progress_session_id!, a.title, a.set_code)}
                                 disabled={reviewLoading}
                                 className="flex items-center gap-1 text-xs text-amber-500 hover:text-amber-700 disabled:opacity-40 transition-colors cursor-pointer"
                                 title="Посмотреть незавершённые ответы"
@@ -878,9 +947,9 @@ export const StudentProfilePage: React.FC = () => {
                               : null;
 
                     const scoreColor =
-                      s.score === s.max_score
+                      s.score !== null && s.max_score !== null && s.score === s.max_score
                         ? 'text-emerald-600 dark:text-emerald-400'
-                        : s.score > 0
+                        : s.score !== null && s.score > 0
                           ? 'text-yellow-600 dark:text-yellow-400'
                           : 'text-red-600 dark:text-red-400';
 
@@ -903,8 +972,25 @@ export const StudentProfilePage: React.FC = () => {
                         <td className="py-3.5 px-4 text-theme-text">
                           {s.mode === 'single' && s.task_type ? `№${s.task_type}` : '—'}
                         </td>
-                        <td className={`py-3.5 px-4 font-semibold ${scoreColor}`}>
-                          {s.score} / {s.max_score}
+                        <td className="py-3.5 px-4 font-semibold">
+                          {s.status === 'completed' ? (
+                            s.needs_scoring && s.score === null ? (
+                              <span className="text-amber-600 dark:text-amber-400">баллы считаются</span>
+                            ) : s.score !== null && s.max_score !== null ? (
+                              <div>
+                                <span className={scoreColor}>{s.score} / {s.max_score}</span>
+                                {s.unscored_note && (
+                                  <span className="block text-[11px] font-normal text-theme-text-muted">
+                                    {s.unscored_note}
+                                  </span>
+                                )}
+                              </div>
+                            ) : (
+                              <span className="text-theme-text-muted">—</span>
+                            )
+                          ) : (
+                            <span className="text-amber-600 dark:text-amber-400 font-medium">не завершена</span>
+                          )}
                         </td>
                         <td className="py-3.5 px-4 text-theme-text">{timeStr}</td>
                         <td className="py-3.5 px-4 text-theme-text">
@@ -916,7 +1002,8 @@ export const StudentProfilePage: React.FC = () => {
                               type="button"
                               onClick={() => openReviewBySessionId(
                                 s.id,
-                                s.assignment_title || (s.mode === 'mock' ? 'Пробник' : 'Набор')
+                                s.assignment_title || (s.mode === 'mock' ? 'Пробник' : 'Набор'),
+                                s.set_code
                               )}
                               disabled={reviewLoading}
                               className="flex items-center gap-1 text-xs text-indigo-500 hover:text-indigo-700 disabled:opacity-40 transition-colors cursor-pointer"
@@ -1012,11 +1099,11 @@ export const StudentProfilePage: React.FC = () => {
             </div>
 
             {/* Итог */}
-            <div className="px-5 pt-4 pb-2">
+            <div className="px-5 pt-4 pb-2 space-y-1">
               <p className="text-sm text-theme-text-sec">
                 Верно:{' '}
                 <span className="font-bold text-theme-text">
-                  {reviewSession.entries.filter(e => e.correct).length}
+                  {reviewSession.entries.filter(e => e.correct === true).length}
                 </span>{' '}
                 из{' '}
                 <span className="font-bold text-theme-text">
@@ -1024,13 +1111,16 @@ export const StudentProfilePage: React.FC = () => {
                 </span>{' '}
                 · Баллы:{' '}
                 <span className="font-bold text-theme-text">
-                  {reviewSession.entries.reduce((s, e) => s + e.score, 0)}
+                  {reviewSession.entries.reduce((s, e) => s + (e.score ?? 0), 0)}
                 </span>{' '}
                 /{' '}
                 <span className="font-bold text-theme-text">
-                  {reviewSession.entries.reduce((s, e) => s + e.maxScore, 0)}
+                  {reviewSession.entries.reduce((s, e) => s + (e.maxScore ?? 0), 0)}
                 </span>
               </p>
+              {reviewSession.note && (
+                <p className="text-xs text-amber-600 dark:text-amber-400">{reviewSession.note}</p>
+              )}
             </div>
 
             {/* Таблица */}
@@ -1049,9 +1139,17 @@ export const StudentProfilePage: React.FC = () => {
                   {reviewSession.entries.map(entry => (
                     <tr key={entry.position} className="border-b border-theme-border/50 hover:bg-theme-card/50 transition-colors">
                       <td className="py-2.5 pr-3 font-mono text-theme-text-sec">{entry.position}</td>
-                      <td className="py-2.5 pr-3 text-theme-text">ОГЭ {entry.taskId}</td>
+                      <td className="py-2.5 pr-3 text-theme-text">
+                        {entry.taskId > 0 ? `ОГЭ ${entry.taskId}` : '—'}
+                      </td>
                       <td className="py-2.5 pr-3 font-mono">
-                        <span className={entry.correct ? 'text-green-600 dark:text-green-400' : entry.userAnswer ? 'text-red-500 dark:text-red-400' : 'text-theme-text-muted italic'}>
+                        <span className={
+                          entry.correct === true
+                            ? 'text-green-600 dark:text-green-400'
+                            : entry.userAnswer
+                              ? (entry.correct === false ? 'text-red-500 dark:text-red-400' : 'text-theme-text')
+                              : 'text-theme-text-muted italic'
+                        }>
                           {entry.userAnswer || 'нет ответа'}
                         </span>
                       </td>
@@ -1060,12 +1158,19 @@ export const StudentProfilePage: React.FC = () => {
                       </td>
                       <td className="py-2.5">
                         <div className="flex items-center gap-1">
-                          {entry.correct
-                            ? <CheckCircle2 size={14} className="text-green-500 shrink-0" />
-                            : <XCircle size={14} className="text-red-400 shrink-0" />
-                          }
+                          {entry.correct === true ? (
+                            <CheckCircle2 size={14} className="text-green-500 shrink-0" />
+                          ) : entry.correct === false ? (
+                            <XCircle size={14} className="text-red-400 shrink-0" />
+                          ) : (
+                            <Minus size={14} className="text-theme-text-muted shrink-0" />
+                          )}
                           <span className="text-theme-text font-mono text-xs">
-                            {entry.score}/{entry.maxScore}
+                            {entry.score !== null && entry.maxScore !== null
+                              ? `${entry.score}/${entry.maxScore}`
+                              : entry.maxScore !== null
+                                ? `—/${entry.maxScore}`
+                                : '—'}
                           </span>
                         </div>
                       </td>

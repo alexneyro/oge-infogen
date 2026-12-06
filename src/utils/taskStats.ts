@@ -14,6 +14,7 @@ export interface StatsSessionInput {
   mode?: string | null;
   assignment_id: string | null;
   assignment_type?: string | null;
+  status?: string | null;
 }
 
 export function getStatsCategory(s: {
@@ -34,10 +35,18 @@ export function aggregateTaskStats(
   const filtered = sessions.filter((s) => filter === 'all' || getStatsCategory(s) === filter);
   const map = new Map<number, TaskStat>();
   for (const session of filtered) {
+    if (session.status === 'in_progress') continue;
     if (!session.answers || typeof session.answers !== 'object') continue;
     for (const entry of Object.values(session.answers)) {
       if (typeof entry !== 'object' || entry === null || !('taskId' in entry)) continue;
-      const e = entry as { taskId: number; correct: boolean; score: number; maxScore: number };
+      const e = entry as { taskId?: unknown; correct?: unknown; score?: unknown; maxScore?: unknown };
+      if (
+        typeof e.taskId !== 'number' ||
+        typeof e.score !== 'number' ||
+        typeof e.maxScore !== 'number'
+      ) {
+        continue;
+      }
       const existing = map.get(e.taskId) ?? {
         taskId: e.taskId,
         total: 0,

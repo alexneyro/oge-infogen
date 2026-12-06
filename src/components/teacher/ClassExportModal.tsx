@@ -5,6 +5,7 @@ import { supabase } from '../../lib/supabase';
 import { getSessionCategory, HistoryCategory } from '../../utils/sessionCategory';
 import { exportStyledWorkbook, StyledCell, StyledSheet, fetchAllPages, mskDateTimeCell } from '../../lib/exportXlsx';
 import { buildCredentialsSheet, buildStudentsSheet } from '../../utils/classExport';
+import { decodeSetShort, buildSet } from '../../set';
 
 interface ClassExportModalProps {
   isOpen: boolean;
@@ -105,11 +106,67 @@ function formatStatus(status: string | null): string {
   return status || '—';
 }
 
-function sortAnswerEntries(answers: Record<string, unknown>): [string, AnswerEntry][] {
+function getTaskIdMapFromSeed(
+  variantSeed: string | null | undefined,
+  cache: Map<string, Map<number, number>>
+): Map<number, number> | null {
+  if (!variantSeed || typeof variantSeed !== 'string' || !variantSeed.trim()) return null;
+  const cached = cache.get(variantSeed);
+  if (cached) return cached;
+  try {
+    const cfg = decodeSetShort(variantSeed.trim());
+    if (!cfg) return null;
+    const { entries } = buildSet(cfg);
+    const map = new Map<number, number>();
+    for (const e of entries) {
+      map.set(e.position, e.taskId);
+    }
+    cache.set(variantSeed, map);
+    return map;
+  } catch {
+    return null;
+  }
+}
+
+function sortAnswerEntries(
+  answers: Record<string, unknown>,
+  variantSeed?: string | null,
+  seedCache?: Map<string, Map<number, number>>
+): [string, AnswerEntry][] {
   const entries: [string, AnswerEntry][] = [];
+  const taskIdByPos =
+    variantSeed && seedCache ? getTaskIdMapFromSeed(variantSeed, seedCache) : null;
+
   for (const [posKey, rawEntry] of Object.entries(answers)) {
-    if (isAnswerEntryWithTaskId(rawEntry)) {
-      entries.push([posKey, rawEntry]);
+    const posNum = Number(posKey);
+    const fallbackTaskId = Number.isInteger(posNum) && taskIdByPos ? taskIdByPos.get(posNum) : undefined;
+
+    if (typeof rawEntry === 'string' || typeof rawEntry === 'number') {
+      const str = String(rawEntry);
+      if (str.trim() === '') continue;
+      entries.push([
+        posKey,
+        {
+          taskId: fallbackTaskId ?? '—',
+          answer: str,
+        },
+      ]);
+      continue;
+    }
+
+    if (typeof rawEntry === 'object' && rawEntry !== null && !Array.isArray(rawEntry)) {
+      const obj = rawEntry as Partial<AnswerEntry>;
+      if (isAnswerEntryWithTaskId(obj)) {
+        entries.push([posKey, obj]);
+      } else if (obj.answer !== undefined) {
+        entries.push([
+          posKey,
+          {
+            ...obj,
+            taskId: fallbackTaskId ?? '—',
+          },
+        ]);
+      }
     }
   }
   entries.sort(([a], [b]) => {
@@ -235,14 +292,11 @@ export const ClassExportModal: React.FC<ClassExportModalProps> = ({
 
   const answerRowsCount = useMemo(() => {
     if (!selectedSheets.includes('answers')) return 0;
+    const seedCache = new Map<string, Map<number, number>>();
     let total = 0;
     for (const s of filteredSessions) {
       if (typeof s.answers === 'object' && s.answers !== null && !Array.isArray(s.answers)) {
-        for (const entry of Object.values(s.answers)) {
-          if (isAnswerEntryWithTaskId(entry)) {
-            total += 1;
-          }
-        }
+        total += sortAnswerEntries(s.answers, s.variant_seed, seedCache).length;
       }
     }
     return total;
@@ -352,6 +406,7 @@ export const ClassExportModal: React.FC<ClassExportModalProps> = ({
 
       if (selectedSheets.includes('answers')) {
         const rows: StyledCell[][] = [];
+        const seedCache = new Map<string, Map<number, number>>();
 
         for (const s of filteredSessions) {
           if (typeof s.answers !== 'object' || s.answers === null || Array.isArray(s.answers)) {
@@ -367,21 +422,24 @@ export const ClassExportModal: React.FC<ClassExportModalProps> = ({
           const dateMsk = mskDateTimeCell(s.created_at);
           const title = s.assignments?.title?.trim() || '—';
 
-          const answerEntries = sortAnswerEntries(s.answers);
+          const answerEntries = sortAnswerEntries(s.answers, s.variant_seed, seedCache);
           for (const [posKey, entry] of answerEntries) {
             const posNum = /^\d+$/.test(posKey) ? Number(posKey) : posKey;
             const taskIdNum =
               typeof entry.taskId === 'number'
                 ? entry.taskId
-                : Number.isFinite(Number(entry.taskId))
+                : Number.isFinite(Number(entry.taskId)) && String(entry.taskId).trim() !== ''
                   ? Number(entry.taskId)
-                  : String(entry.taskId);
+                  : String(entry.taskId || '—');
             const answerText =
               entry.answer !== undefined &&
               entry.answer !== null &&
               String(entry.answer) !== ''
                 ? String(entry.answer)
                 : '—';
+
+            const correctCell =
+              typeof entry.correct === 'boolean' ? (entry.correct ? 1 : 0) : null;
 
             rows.push([
               studentName,
@@ -392,7 +450,7 @@ export const ClassExportModal: React.FC<ClassExportModalProps> = ({
               posNum,
               taskIdNum,
               answerText,
-              entry.correct ? 1 : 0,
+              correctCell,
               typeof entry.score === 'number' ? entry.score : null,
               typeof entry.maxScore === 'number' ? entry.maxScore : null,
             ]);

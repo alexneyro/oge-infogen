@@ -36,7 +36,25 @@ import { TaskBadge } from './components/TaskBadge';
 import { parseUserAnswer16 } from './tasks/task16';
 import { buildBugReportText } from './utils/bugReport';
 import { track } from './utils/analytics';
-import { saveSession, startSession, completeSession, updateSessionAnswers } from './lib/sessions';
+import { saveSession, startSession, completeSession, updateSessionAnswers, fetchNewestInProgressSession, closeExpiredInProgressSession, flushSessionDraftKeepalive } from './lib/sessions';
+import {
+  clearPendingAssignmentStorage,
+  savePendingAssignmentStorage,
+  readPendingAssignmentStorage,
+  loadLocalDraft,
+  saveLocalDraft,
+  clearLocalDraft,
+  clearSyncedLocalDraftsForUser,
+  clearVariantStorageForUser,
+  clearAllVariantStorage,
+  pickNewerDraft,
+} from './lib/pendingAssignmentStorage';
+import {
+  buildDraftAnswersMap,
+  extractUserAnswersMap,
+  hasNonEmptyAnswers,
+} from './utils/sessionAnswers';
+import { isAssignmentExpired } from './utils/assignmentLaunchDecision';
 import { sendNotificationToTeacher } from './lib/notifications';
 import { supabase } from './lib/supabase';
 import { useAuth } from './hooks/useAuth';
@@ -59,7 +77,7 @@ import { HistoryPage } from './pages/student/HistoryPage';
 import { ProfilePage } from './pages/student/ProfilePage';
 
 export default function App() {
-  const { user, profile, loading: authLoading, passwordRecovery, clearPasswordRecovery } = useAuth();
+  const { user, profile, session, loading: authLoading, passwordRecovery, clearPasswordRecovery } = useAuth();
   usePendingInvite({
     userId: user?.id ?? null,
     role: profile?.role ?? null,
@@ -76,23 +94,136 @@ export default function App() {
   const [assignmentModalOpen, setAssignmentModalOpen] = useState(false);
   const [pendingAssignment, setPendingAssignment] = useState<{ title: string; seed: string; setConfig: Record<string, unknown> } | null>(null);
   const [pendingAssignmentId, setPendingAssignmentId] = useState<string | null>(null);
+  const pendingAssignmentIdRef = useRef<string | null>(null);
+  pendingAssignmentIdRef.current = pendingAssignmentId;
   const [pendingClassId, setPendingClassId] = useState<string | null>(null);
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
-  const [assignmentMeta, setAssignmentMeta] = useState<{ code: string; title: string; hideReview: boolean; assignmentType?: 'homework' | 'classwork' } | null>(null);
+  const [assignmentMeta, setAssignmentMeta] = useState<{
+    code: string;
+    title: string;
+    hideReview: boolean;
+    assignmentType?: 'homework' | 'classwork';
+    assignmentId?: string | null;
+    classId?: string | null;
+  } | null>(null);
+  const [expiredNotice, setExpiredNotice] = useState<string | null>(null);
   const userRef = useRef(user);
   userRef.current = user;
+  const accessTokenRef = useRef<string | null>(session?.access_token ?? null);
+  accessTokenRef.current = session?.access_token ?? null;
   const prevUserIdRef = useRef<string | null>(null);
   const autoSaveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const timerSaveInterval = useRef<ReturnType<typeof setInterval> | null>(null);
   const lastAnswersRef = useRef<Record<string, string>>({});
+  const lastTaskIdsByPosRef = useRef<Record<number, number>>({});
   const lastElapsedRef = useRef<number>(0);
+  const hasUnsentChangesRef = useRef<boolean>(false);
+  const assignmentLaunchInFlightRef = useRef<string | null>(null);
   const activeSessionIdRef = useRef<string | null>(null);
   const [initialSetAnswers, setInitialSetAnswers] = useState<Record<number, string> | null>(null);
   const [initialSetElapsed, setInitialSetElapsed] = useState<number>(0);
 
+  // Mode state: 'single' (Task Trainer) vs 'variant' (Variant Mode) vs 'set' (Set Builder)
+  const [activeMode, setActiveMode] = useState<AppMode>('single');
+
+  const resetAssignmentClientState = useCallback(() => {
+    if (autoSaveTimer.current) {
+      clearTimeout(autoSaveTimer.current);
+      autoSaveTimer.current = null;
+    }
+    if (timerSaveInterval.current) {
+      clearInterval(timerSaveInterval.current);
+      timerSaveInterval.current = null;
+    }
+    setActiveSessionId(null);
+    activeSessionIdRef.current = null;
+    setAssignmentMeta(null);
+    setPendingAssignmentId(null);
+    pendingAssignmentIdRef.current = null;
+    setPendingClassId(null);
+    setInitialSetAnswers(null);
+    setInitialSetElapsed(0);
+    lastAnswersRef.current = {};
+    lastTaskIdsByPosRef.current = {};
+    lastElapsedRef.current = 0;
+    hasUnsentChangesRef.current = false;
+    clearPendingAssignmentStorage();
+  }, []);
+
+  const handleSessionClosedOrExpired = useCallback(
+    (uid?: string | null, aid?: string | null) => {
+      if (uid && aid) {
+        clearLocalDraft(uid, aid);
+      }
+      resetAssignmentClientState();
+      setExpiredNotice(
+        'Срок сдачи задания истёк — незавершённая попытка закрыта и отправлена на проверку.'
+      );
+      setActiveMode('single');
+    },
+    [resetAssignmentClientState]
+  );
+
   useEffect(() => {
     activeSessionIdRef.current = activeSessionId;
   }, [activeSessionId]);
+
+  const flushDraftAsync = useCallback(async () => {
+    const sid = activeSessionIdRef.current;
+    const uid = userRef.current?.id;
+    const aid = pendingAssignmentIdRef.current;
+    if (!sid && (!uid || !aid)) return;
+
+    const payload = buildDraftAnswersMap(lastAnswersRef.current, lastTaskIdsByPosRef.current);
+    const elapsed = lastElapsedRef.current;
+
+    if (uid && aid) {
+      saveLocalDraft({
+        sessionId: sid,
+        assignmentId: aid,
+        userId: uid,
+        answers: payload,
+        timeSpentSeconds: elapsed,
+        updatedAt: new Date().toISOString(),
+        dirty: hasUnsentChangesRef.current,
+      });
+    }
+
+    if (!sid) return;
+    try {
+      const res = await updateSessionAnswers(sid, payload, elapsed);
+      if (res?.closedOrExpired) {
+        handleSessionClosedOrExpired(uid, aid);
+        return;
+      }
+      hasUnsentChangesRef.current = false;
+      if (uid && aid) {
+        saveLocalDraft({
+          sessionId: sid,
+          assignmentId: aid,
+          userId: uid,
+          answers: payload,
+          timeSpentSeconds: elapsed,
+          updatedAt: new Date().toISOString(),
+          dirty: false,
+        });
+      }
+    } catch (err) {
+      hasUnsentChangesRef.current = true;
+      if (uid && aid) {
+        saveLocalDraft({
+          sessionId: sid,
+          assignmentId: aid,
+          userId: uid,
+          answers: payload,
+          timeSpentSeconds: elapsed,
+          updatedAt: new Date().toISOString(),
+          dirty: true,
+        });
+      }
+      console.error('[flushDraftAsync] error:', err);
+    }
+  }, [handleSessionClosedOrExpired]);
 
   useEffect(() => {
     if (!activeSessionId) {
@@ -103,12 +234,8 @@ export default function App() {
       return;
     }
     timerSaveInterval.current = setInterval(() => {
-      if (activeSessionIdRef.current && lastElapsedRef.current > 0) {
-        updateSessionAnswers(
-          activeSessionIdRef.current,
-          lastAnswersRef.current,
-          lastElapsedRef.current,
-        ).catch((err) => console.error('[timerSave] error:', err));
+      if (activeSessionIdRef.current && (hasUnsentChangesRef.current || lastElapsedRef.current > 0)) {
+        void flushDraftAsync();
       }
     }, 30000);
     return () => {
@@ -117,9 +244,7 @@ export default function App() {
         timerSaveInterval.current = null;
       }
     };
-  }, [activeSessionId]);
-  // Mode state: 'single' (Task Trainer) vs 'variant' (Variant Mode) vs 'set' (Set Builder)
-  const [activeMode, setActiveMode] = useState<AppMode>('single');
+  }, [activeSessionId, flushDraftAsync]);
 
   useEffect(() => {
     const currentId = user?.id ?? null;
@@ -127,6 +252,8 @@ export default function App() {
     const isRealLogout = !!prevId && !currentId;
     if (prevId && prevId !== currentId) {
       sessionStorage.removeItem('oge-checker-state-v1');
+      clearSyncedLocalDraftsForUser(prevId);
+      clearVariantStorageForUser(prevId);
     }
     prevUserIdRef.current = currentId;
 
@@ -134,10 +261,14 @@ export default function App() {
       // Сбрасываем состояние ДЗ
       setAssignmentMeta(null);
       setPendingAssignmentId(null);
+      setPendingClassId(null);
       setActiveSessionId(null);
       setInitialSetAnswers(null);
       setInitialSetElapsed(0);
+      lastAnswersRef.current = {};
+      lastTaskIdsByPosRef.current = {};
       lastElapsedRef.current = 0;
+      hasUnsentChangesRef.current = false;
       if (autoSaveTimer.current) {
         clearTimeout(autoSaveTimer.current);
         autoSaveTimer.current = null;
@@ -153,20 +284,16 @@ export default function App() {
       setCurrentSeed(null);
       // Очищаем URL-параметры тренажера
       window.history.replaceState({}, '', window.location.pathname);
-      // Очищаем sessionStorage (прогресс варианта и набора)
-      sessionStorage.removeItem('oge:variant:v1');
+      // Очищаем sessionStorage и синхронизированные user-scoped кэши localStorage
+      // (неотправленные dirty-черновики остаются под ключом с userId)
+      clearSyncedLocalDraftsForUser(prevId);
+      clearAllVariantStorage();
       sessionStorage.removeItem('oge:set:v2');
       // Очищаем все pending-ключи из localStorage
-      localStorage.removeItem('pendingAssignmentCode');
-      localStorage.removeItem('pendingAssignmentTitle');
-      localStorage.removeItem('pendingAssignmentHideReview');
-      localStorage.removeItem('pendingAssignmentId');
-      localStorage.removeItem('pendingAssignmentType');
-      localStorage.removeItem('pendingSetCode');
+      clearPendingAssignmentStorage();
       localStorage.removeItem('pendingInviteCode');
-      localStorage.removeItem('pendingClassId');
     } else if (user) {
-      // При входе в аккаунт ученика — выходим из режима набора
+      // При входе в аккаунт ученика — выходим из режима набора, если это не активное задание
       if (profile?.role === 'student' && activeMode === 'set' && !assignmentMeta) {
         setActiveMode('single');
       }
@@ -462,160 +589,402 @@ export default function App() {
     }
   }, [authLoading, user]);
 
+  const openOrResumeAssignment = useCallback(async (params: {
+    code: string;
+    title: string;
+    assignmentId?: string | null;
+    hideReview: boolean;
+    assignmentType: 'homework' | 'classwork';
+    classId?: string | null;
+    switchMode?: boolean;
+  }) => {
+    const {
+      code,
+      title,
+      assignmentId = null,
+      hideReview,
+      assignmentType,
+      classId = null,
+      switchMode = true,
+    } = params;
+
+    if (!code) return;
+    setExpiredNotice(null);
+
+    setAssignmentMeta({
+      code,
+      title,
+      hideReview,
+      assignmentType,
+      assignmentId,
+      classId,
+    });
+    if (assignmentId) {
+      setPendingAssignmentId(assignmentId);
+      pendingAssignmentIdRef.current = assignmentId;
+    }
+    if (classId) {
+      setPendingClassId(classId);
+    }
+
+    if (assignmentId) {
+      savePendingAssignmentStorage({
+        code,
+        title,
+        assignmentId,
+        hideReview,
+        assignmentType,
+        classId,
+      });
+    }
+
+    if (switchMode) {
+      setActiveMode('set');
+    }
+
+    const currentUser = userRef.current;
+    if (!assignmentId || !currentUser) return;
+
+    if (activeSessionIdRef.current && pendingAssignmentIdRef.current === assignmentId) {
+      return;
+    }
+    if (assignmentLaunchInFlightRef.current === assignmentId) {
+      return;
+    }
+
+    assignmentLaunchInFlightRef.current = assignmentId;
+    try {
+      const [{ data: assignmentRow }, serverDraft] = await Promise.all([
+        (supabase as any)
+          .from('assignments')
+          .select('id, is_active, due_date, max_attempts, assignment_type')
+          .eq('id', assignmentId)
+          .maybeSingle(),
+        fetchNewestInProgressSession(currentUser.id, assignmentId),
+      ]);
+
+      const localDraft = loadLocalDraft(currentUser.id, assignmentId);
+
+      // Если задание закрыто учителем или просрочено
+      if (assignmentRow && !assignmentRow.is_active) {
+        clearLocalDraft(currentUser.id, assignmentId);
+        resetAssignmentClientState();
+        setActiveMode('single');
+        return;
+      }
+
+      if (assignmentRow && isAssignmentExpired(assignmentRow.due_date)) {
+        if (serverDraft?.id) {
+          const merged = pickNewerDraft({
+            local: localDraft,
+            serverUpdatedAt: serverDraft.updated_at ?? serverDraft.created_at,
+            serverAnswers: serverDraft.answers,
+            serverTimeSpentSeconds: serverDraft.time_spent_seconds,
+          });
+          await closeExpiredInProgressSession(serverDraft.id, {
+            answers: merged.answers,
+            time_spent_seconds: merged.timeSpentSeconds,
+          });
+        }
+        clearLocalDraft(currentUser.id, assignmentId);
+        resetAssignmentClientState();
+        setExpiredNotice('Срок сдачи задания истёк — незавершённая попытка закрыта и отправлена на проверку.');
+        setActiveMode('single');
+        return;
+      }
+
+      if (serverDraft?.id) {
+        setActiveSessionId(serverDraft.id);
+        activeSessionIdRef.current = serverDraft.id;
+
+        const chosen = pickNewerDraft({
+          local: localDraft,
+          serverUpdatedAt: serverDraft.updated_at ?? serverDraft.created_at,
+          serverAnswers: serverDraft.answers,
+          serverTimeSpentSeconds: serverDraft.time_spent_seconds,
+        });
+
+        const converted = extractUserAnswersMap(chosen.answers);
+        lastAnswersRef.current = Object.fromEntries(
+          Object.entries(converted).map(([k, v]) => [k, v])
+        );
+        lastElapsedRef.current = chosen.timeSpentSeconds;
+
+        if (Object.keys(converted).length > 0) {
+          setInitialSetAnswers(converted);
+        }
+        if (chosen.timeSpentSeconds > 0) {
+          setInitialSetElapsed(chosen.timeSpentSeconds);
+        }
+
+        const shouldPushLocal =
+          chosen.source === 'local' &&
+          (hasNonEmptyAnswers(chosen.answers) || chosen.timeSpentSeconds > 0);
+
+        saveLocalDraft({
+          sessionId: serverDraft.id,
+          assignmentId,
+          userId: currentUser.id,
+          answers: chosen.answers,
+          timeSpentSeconds: chosen.timeSpentSeconds,
+          updatedAt: chosen.updatedAt || new Date().toISOString(),
+          dirty: shouldPushLocal,
+        });
+
+        if (shouldPushLocal) {
+          updateSessionAnswers(serverDraft.id, chosen.answers, chosen.timeSpentSeconds)
+            .then((res) => {
+              if (res?.closedOrExpired) {
+                handleSessionClosedOrExpired(currentUser.id, assignmentId);
+              } else {
+                saveLocalDraft({
+                  sessionId: serverDraft.id,
+                  assignmentId,
+                  userId: currentUser.id,
+                  answers: chosen.answers,
+                  timeSpentSeconds: chosen.timeSpentSeconds,
+                  updatedAt: chosen.updatedAt || new Date().toISOString(),
+                  dirty: false,
+                });
+              }
+            })
+            .catch((err) =>
+              console.error('[openOrResumeAssignment] sync newer local draft error:', err)
+            );
+        }
+        return;
+      }
+
+      // Нет активного черновика в БД — проверяем лимит завершённых попыток перед созданием новой
+      if (assignmentRow && assignmentRow.max_attempts !== null && assignmentRow.max_attempts !== undefined) {
+        const { data: existingRows } = await (supabase as any)
+          .from('sessions')
+          .select('id, status')
+          .eq('user_id', currentUser.id)
+          .eq('assignment_id', assignmentId);
+        const completedCount = Array.isArray(existingRows)
+          ? existingRows.filter((r: any) => r.status === 'completed').length
+          : 0;
+        if (completedCount >= assignmentRow.max_attempts) {
+          clearLocalDraft(currentUser.id, assignmentId);
+          resetAssignmentClientState();
+          setActiveMode('single');
+          return;
+        }
+      }
+
+      // Создаём черновик в БД для ОБЕИХ категорий: homework и classwork
+      const sid = await startSession(currentUser.id, assignmentId, code);
+      if (sid) {
+        setActiveSessionId(sid);
+        activeSessionIdRef.current = sid;
+
+        if (
+          localDraft &&
+          (hasNonEmptyAnswers(localDraft.answers) || localDraft.timeSpentSeconds > 0)
+        ) {
+          const converted = extractUserAnswersMap(localDraft.answers);
+          lastAnswersRef.current = Object.fromEntries(
+            Object.entries(converted).map(([k, v]) => [k, v])
+          );
+          lastElapsedRef.current = localDraft.timeSpentSeconds;
+          if (Object.keys(converted).length > 0) {
+            setInitialSetAnswers(converted);
+          }
+          if (localDraft.timeSpentSeconds > 0) {
+            setInitialSetElapsed(localDraft.timeSpentSeconds);
+          }
+          saveLocalDraft({
+            sessionId: sid,
+            assignmentId,
+            userId: currentUser.id,
+            answers: localDraft.answers,
+            timeSpentSeconds: localDraft.timeSpentSeconds,
+            updatedAt: localDraft.updatedAt,
+            dirty: true,
+          });
+          updateSessionAnswers(sid, localDraft.answers, localDraft.timeSpentSeconds)
+            .then((res) => {
+              if (res?.closedOrExpired) {
+                handleSessionClosedOrExpired(currentUser.id, assignmentId);
+              } else {
+                saveLocalDraft({
+                  sessionId: sid,
+                  assignmentId,
+                  userId: currentUser.id,
+                  answers: localDraft.answers,
+                  timeSpentSeconds: localDraft.timeSpentSeconds,
+                  updatedAt: localDraft.updatedAt,
+                  dirty: false,
+                });
+              }
+            })
+            .catch((err) =>
+              console.error('[openOrResumeAssignment] sync local draft to new session error:', err)
+            );
+        } else {
+          saveLocalDraft({
+            sessionId: sid,
+            assignmentId,
+            userId: currentUser.id,
+            answers: {},
+            timeSpentSeconds: 0,
+            updatedAt: new Date().toISOString(),
+            dirty: false,
+          });
+        }
+      }
+    } catch (err) {
+      console.error('[openOrResumeAssignment] error:', err);
+    } finally {
+      if (assignmentLaunchInFlightRef.current === assignmentId) {
+        assignmentLaunchInFlightRef.current = null;
+      }
+    }
+  }, [resetAssignmentClientState, handleSessionClosedOrExpired]);
+
   useEffect(() => {
-    const pendingCode = localStorage.getItem('pendingAssignmentCode');
-    const pendingTitle = localStorage.getItem('pendingAssignmentTitle') || '';
-    const pendingHideReview = localStorage.getItem('pendingAssignmentHideReview') === 'true';
-    if (pendingCode) {
-      setAssignmentMeta({ code: pendingCode, title: pendingTitle, hideReview: pendingHideReview });
+    const restored = readPendingAssignmentStorage();
+    if (restored.code) {
+      setAssignmentMeta({
+        code: restored.code,
+        title: restored.title || '',
+        hideReview: Boolean(restored.hideReview),
+        assignmentType: restored.assignmentType || 'homework',
+        assignmentId: restored.assignmentId ?? null,
+        classId: restored.classId ?? null,
+      });
+      if (restored.assignmentId) {
+        setPendingAssignmentId(restored.assignmentId);
+        pendingAssignmentIdRef.current = restored.assignmentId;
+      }
+      if (restored.classId) {
+        setPendingClassId(restored.classId);
+      }
     }
   }, []);
 
   useEffect(() => {
+    if (
+      activeMode === 'set' &&
+      assignmentMeta?.code &&
+      assignmentMeta.assignmentId &&
+      user?.id &&
+      !activeSessionId &&
+      !assignmentLaunchInFlightRef.current
+    ) {
+      void openOrResumeAssignment({
+        code: assignmentMeta.code,
+        title: assignmentMeta.title,
+        assignmentId: assignmentMeta.assignmentId,
+        hideReview: assignmentMeta.hideReview,
+        assignmentType: assignmentMeta.assignmentType ?? 'homework',
+        classId: assignmentMeta.classId ?? pendingClassId,
+        switchMode: false,
+      });
+    }
+  }, [
+    activeMode,
+    user?.id,
+    assignmentMeta?.code,
+    assignmentMeta?.assignmentId,
+    assignmentMeta?.title,
+    assignmentMeta?.hideReview,
+    assignmentMeta?.assignmentType,
+    assignmentMeta?.classId,
+    pendingClassId,
+    activeSessionId,
+    openOrResumeAssignment,
+  ]);
+
+  useEffect(() => {
     const handleOpenSetWithCode = (e: Event) => {
       const detail = (e as CustomEvent).detail;
-      const code = detail?.code 
-        || localStorage.getItem('pendingAssignmentCode') 
-        || localStorage.getItem('pendingSetCode');
-      // detail имеет приоритет над localStorage
-      const title = detail?.title 
-        || localStorage.getItem('pendingAssignmentTitle') 
-        || '';
-      if (code) {
-        const assignmentCode = detail?.code 
-          || localStorage.getItem('pendingAssignmentCode') 
-          || code;
-        // ИСПРАВЛЕНИЕ: detail?.title первым, localStorage вторым
-        const assignmentTitle = detail?.title 
-          || localStorage.getItem('pendingAssignmentTitle') 
-          || title;
-        const assignmentHideReviewVal = detail?.hideReview ?? (localStorage.getItem('pendingAssignmentHideReview') === 'true');
-        const assignmentType = (detail?.assignmentType 
-          || localStorage.getItem('pendingAssignmentType') 
-          || 'homework') as 'homework' | 'classwork';
-        if (assignmentCode) {
-          console.log('[assignmentMeta] setting:', { 
-            detailTitle: (e as CustomEvent).detail?.title,
-            localTitle: localStorage.getItem('pendingAssignmentTitle'),
-            assignmentTitle,
-            assignmentType,
-          });
-          setAssignmentMeta({ code: assignmentCode, title: assignmentTitle, hideReview: assignmentHideReviewVal, assignmentType });
-        }
-        setActiveMode('set');
+      const stored = readPendingAssignmentStorage();
+      const code = detail?.code || stored.code;
+      if (!code) return;
+      const title = detail?.title || stored.title || '';
+      const assignmentHideReviewVal = detail?.hideReview ?? Boolean(stored.hideReview);
+      const assignmentType = (detail?.assignmentType || stored.assignmentType || 'homework') as 'homework' | 'classwork';
+      const assignmentId = detail?.assignmentId || stored.assignmentId || null;
+      const classId = detail?.classId || stored.classId || null;
 
-        const dispatchLoad = () => {
-          setTimeout(() => {
-            window.dispatchEvent(new CustomEvent('loadSetCode', { detail: { code } }));
-          }, 100);
-        };
-
-        const assignmentId = detail?.assignmentId 
-          || localStorage.getItem('pendingAssignmentId');
-        const classId = detail?.classId || localStorage.getItem('pendingClassId');
-        if (classId) {
-          setPendingClassId(classId);
-        }
-        const currentUser = userRef.current;
-
-        if (assignmentId) {
-          setPendingAssignmentId(assignmentId);
-
-          // Загрузить существующую in_progress сессию с ответами
-          if (currentUser) {
-            (supabase as any)
-              .from('sessions')
-              .select('id, answers, time_spent_seconds')
-              .eq('user_id', currentUser.id)
-              .eq('assignment_id', assignmentId)
-              .eq('status', 'in_progress')
-              .maybeSingle()
-              .then(({ data }: { data: any }) => {
-                if (data?.id) {
-                  setActiveSessionId(data.id);
-                  if (data?.answers && Object.keys(data.answers).length > 0) {
-                    // answers в БД хранятся в формате onFinish (с объектом {answer, score...})
-                    // для in_progress через onAnswerChange хранятся как {position: answerString}
-                    // Нужно определить формат и преобразовать в Record<number, string>
-                    const raw = data.answers as Record<string, unknown>;
-                    const converted: Record<number, string> = {};
-                    for (const [k, v] of Object.entries(raw)) {
-                      if (typeof v === 'string') {
-                        // Формат onAnswerChange: { "1": "ответ" }
-                        converted[Number(k)] = v;
-                      } else if (typeof v === 'object' && v !== null && 'answer' in v) {
-                        // Формат onFinish: { "1": { answer: "ответ", ... } }
-                        converted[Number(k)] = String((v as any).answer ?? '');
-                      }
-                    }
-                    if (Object.keys(converted).length > 0) {
-                      setInitialSetAnswers(converted);
-                      setInitialSetElapsed(data.time_spent_seconds ?? 0);
-                    }
-                  }
-                } else if (assignmentType === 'classwork') {
-                  // нет существующей сессии — создать новую
-                  startSession(currentUser.id, assignmentId, null).then((sid) => {
-                    if (sid) setActiveSessionId(sid);
-                  });
-                }
-                dispatchLoad();
-              })
-              .catch((err: unknown) => {
-                console.error('[openSetWithCode] error loading in_progress session:', err);
-                if (assignmentType === 'classwork') {
-                  startSession(currentUser.id, assignmentId, null).then((sid) => {
-                    if (sid) setActiveSessionId(sid);
-                  });
-                }
-                dispatchLoad();
-              });
-          } else {
-            dispatchLoad();
-          }
-        } else {
-          dispatchLoad();
-        }
-      }
+      void openOrResumeAssignment({
+        code,
+        title,
+        assignmentId,
+        hideReview: assignmentHideReviewVal,
+        assignmentType,
+        classId,
+        switchMode: true,
+      });
     };
     window.addEventListener('openSetWithCode', handleOpenSetWithCode);
     return () => window.removeEventListener('openSetWithCode', handleOpenSetWithCode);
-  }, []);
+  }, [openOrResumeAssignment]);
 
   useEffect(() => {
-    const handleBeforeUnload = () => {
-      if (!activeSessionIdRef.current || !Object.keys(lastAnswersRef.current).length) return;
+    const flushKeepalive = () => {
+      const sid = activeSessionIdRef.current;
+      const uid = userRef.current?.id;
+      const aid = pendingAssignmentIdRef.current;
+      const payload = buildDraftAnswersMap(lastAnswersRef.current, lastTaskIdsByPosRef.current);
+      const elapsed = lastElapsedRef.current;
+
+      if (uid && aid && (hasNonEmptyAnswers(payload) || elapsed > 0)) {
+        saveLocalDraft({
+          sessionId: sid,
+          assignmentId: aid,
+          userId: uid,
+          answers: payload,
+          timeSpentSeconds: elapsed,
+          updatedAt: new Date().toISOString(),
+          dirty: hasUnsentChangesRef.current,
+        });
+      }
+
+      if (!sid) return;
+      if (!hasUnsentChangesRef.current && !hasNonEmptyAnswers(payload) && elapsed <= 0) {
+        return;
+      }
       if (autoSaveTimer.current) {
         clearTimeout(autoSaveTimer.current);
         autoSaveTimer.current = null;
       }
-      // Используем sendBeacon через fetch keepalive
-      const url = `${import.meta.env.VITE_SUPABASE_URL}/rest/v1/sessions?id=eq.${activeSessionIdRef.current}`;
-      const body = JSON.stringify({
-        answers: lastAnswersRef.current,
-        time_spent_seconds: lastElapsedRef.current,
+
+      flushSessionDraftKeepalive({
+        sessionId: sid,
+        accessToken: accessTokenRef.current,
+        answers: payload,
+        timeSpentSeconds: elapsed,
       });
-      navigator.sendBeacon
-        ? navigator.sendBeacon(
-            url + '&apikey=' + import.meta.env.VITE_SUPABASE_ANON_KEY,
-            new Blob([body], { type: 'application/json' })
-          )
-        : fetch(url, {
-            method: 'PATCH',
-            headers: {
-              'Content-Type': 'application/json',
-              'apikey': import.meta.env.VITE_SUPABASE_ANON_KEY,
-              'Authorization': `Bearer ${import.meta.env.VITE_SUPABASE_ANON_KEY}`,
-              'Prefer': 'return=minimal',
-            },
-            body,
-            keepalive: true,
-          });
     };
 
-    window.addEventListener('beforeunload', handleBeforeUnload);
-    return () => window.removeEventListener('beforeunload', handleBeforeUnload);
-  }, [activeSessionId]);
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        flushKeepalive();
+      }
+    };
+
+    const handlePageHide = () => {
+      flushKeepalive();
+    };
+
+    const handleOnline = () => {
+      if (activeSessionIdRef.current && hasUnsentChangesRef.current) {
+        void flushDraftAsync();
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    window.addEventListener('pagehide', handlePageHide);
+    window.addEventListener('online', handleOnline);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener('pagehide', handlePageHide);
+      window.removeEventListener('online', handleOnline);
+    };
+  }, [flushDraftAsync]);
 
   const handleCopySeed = () => {
     if (!currentSeed) return;
@@ -666,24 +1035,111 @@ export default function App() {
 
   const handleAnswerChange = useCallback((
     answers: Record<string, string>,
-    elapsedSeconds: number
+    elapsedSeconds: number,
+    taskIdsByPos?: Record<number, number>
   ) => {
     lastAnswersRef.current = answers;
     lastElapsedRef.current = elapsedSeconds;
-    if (!activeSessionId) return;
+    if (taskIdsByPos) {
+      lastTaskIdsByPosRef.current = taskIdsByPos;
+    }
+
+    const payload = buildDraftAnswersMap(answers, lastTaskIdsByPosRef.current);
+    const uid = userRef.current?.id;
+    const aid = pendingAssignmentIdRef.current;
+
+    if (uid && aid) {
+      saveLocalDraft({
+        sessionId: activeSessionIdRef.current,
+        assignmentId: aid,
+        userId: uid,
+        answers: payload,
+        timeSpentSeconds: elapsedSeconds,
+        updatedAt: new Date().toISOString(),
+        dirty: true,
+      });
+    }
+
+    hasUnsentChangesRef.current = true;
+
+    if (!activeSessionIdRef.current) return;
     if (autoSaveTimer.current) {
       clearTimeout(autoSaveTimer.current);
     }
     autoSaveTimer.current = setTimeout(() => {
-      updateSessionAnswers(
-        activeSessionIdRef.current!,
-        answers,
-        elapsedSeconds,
-      ).catch((err) => {
-        console.error('[autoSaveAnswers] error:', err);
+      autoSaveTimer.current = null;
+      void flushDraftAsync();
+    }, 2500);
+  }, [flushDraftAsync]);
+
+  const handleCloseAssignment = useCallback(async (e?: React.MouseEvent) => {
+    e?.stopPropagation();
+    const sid = activeSessionIdRef.current;
+    const uid = userRef.current?.id ?? null;
+    const aid = pendingAssignmentIdRef.current ?? null;
+    const payload = buildDraftAnswersMap(lastAnswersRef.current, lastTaskIdsByPosRef.current);
+    const elapsed = lastElapsedRef.current;
+    const hasUnsent = hasUnsentChangesRef.current;
+    const hasDraftContent = hasUnsent || hasNonEmptyAnswers(payload) || elapsed > 0;
+    const shouldFlush = Boolean(sid && hasDraftContent);
+
+    if (uid && aid && hasDraftContent) {
+      saveLocalDraft({
+        sessionId: sid,
+        assignmentId: aid,
+        userId: uid,
+        answers: payload,
+        timeSpentSeconds: elapsed,
+        updatedAt: new Date().toISOString(),
+        dirty: hasUnsent,
       });
-    }, 10000);
-  }, [activeSessionId]);
+    }
+
+    if (shouldFlush && sid) {
+      flushSessionDraftKeepalive({
+        sessionId: sid,
+        accessToken: accessTokenRef.current,
+        answers: payload,
+        timeSpentSeconds: elapsed,
+      });
+    }
+
+    resetAssignmentClientState();
+    if (activeMode === 'set') {
+      scrollPositions.current[activeMode] = window.scrollY;
+      setIsMobileMenuOpen(false);
+      setActiveMode('single');
+    }
+
+    if (shouldFlush && sid) {
+      try {
+        const res = await updateSessionAnswers(sid, payload, elapsed);
+        if (res?.closedOrExpired) {
+          if (uid && aid) clearLocalDraft(uid, aid);
+          setExpiredNotice(
+            'Срок сдачи задания истёк — незавершённая попытка закрыта и отправлена на проверку.'
+          );
+        } else if (uid && aid) {
+          clearLocalDraft(uid, aid);
+        }
+      } catch (err) {
+        if (uid && aid) {
+          saveLocalDraft({
+            sessionId: sid,
+            assignmentId: aid,
+            userId: uid,
+            answers: payload,
+            timeSpentSeconds: elapsed,
+            updatedAt: new Date().toISOString(),
+            dirty: true,
+          });
+        }
+        console.error('[handleCloseAssignment] flush error:', err);
+      }
+    } else if (uid && aid && !hasUnsent) {
+      clearLocalDraft(uid, aid);
+    }
+  }, [activeMode, resetAssignmentClientState]);
 
   const handleSetFinish = async (result: { score: number; maxScore: number; seed: string | null; timeSpentSeconds: number; answers: Record<string, unknown> }) => {
     if (!user) return;
@@ -692,8 +1148,14 @@ export default function App() {
       clearTimeout(autoSaveTimer.current);
       autoSaveTimer.current = null;
     }
+    if (timerSaveInterval.current) {
+      clearInterval(timerSaveInterval.current);
+      timerSaveInterval.current = null;
+    }
     lastAnswersRef.current = {};
+    lastTaskIdsByPosRef.current = {};
     lastElapsedRef.current = 0;
+    hasUnsentChangesRef.current = false;
     try {
       if (activeSessionId) {
         await completeSession(activeSessionId, {
@@ -704,6 +1166,7 @@ export default function App() {
           variant_seed: result.seed,
         });
         setActiveSessionId(null);
+        activeSessionIdRef.current = null;
       } else {
         await saveSession(user.id, {
           mode: 'set',
@@ -716,11 +1179,13 @@ export default function App() {
           assignment_id: finishedAssignmentId ?? undefined,
         });
       }
-      localStorage.removeItem('pendingAssignmentId');
-      localStorage.removeItem('pendingAssignmentCode');
-      localStorage.removeItem('pendingAssignmentTitle');
-      localStorage.removeItem('pendingAssignmentType');
+      if (finishedAssignmentId) {
+        clearLocalDraft(user.id, finishedAssignmentId);
+      }
+      clearPendingAssignmentStorage();
       setPendingAssignmentId(null);
+      pendingAssignmentIdRef.current = null;
+      setPendingClassId(null);
 
       if (finishedAssignmentId) {
         try {
@@ -740,8 +1205,6 @@ export default function App() {
         } catch {
           // ignore
         }
-        setPendingClassId(null);
-        localStorage.removeItem('pendingClassId');
       }
     } catch {
       // ignore
@@ -920,7 +1383,20 @@ export default function App() {
             {assignmentMeta && (
               <div className="flex items-center">
                 <button
-                  onClick={() => handleModeChange('set')}
+                  onClick={() => {
+                    handleModeChange('set');
+                    if (assignmentMeta && !activeSessionIdRef.current && userRef.current) {
+                      void openOrResumeAssignment({
+                        code: assignmentMeta.code,
+                        title: assignmentMeta.title,
+                        assignmentId: assignmentMeta.assignmentId ?? pendingAssignmentIdRef.current,
+                        hideReview: assignmentMeta.hideReview,
+                        assignmentType: assignmentMeta.assignmentType ?? 'homework',
+                        classId: assignmentMeta.classId ?? pendingClassId,
+                        switchMode: true,
+                      });
+                    }
+                  }}
                   className={`px-3 py-1.5 text-xs font-bold rounded-lg transition-all flex items-center space-x-1.5 cursor-pointer ${
                     activeMode === 'set'
                       ? 'bg-indigo-600 text-white shadow-xs'
@@ -931,16 +1407,7 @@ export default function App() {
                   <span>ДЗ</span>
                 </button>
                 <button
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setAssignmentMeta(null);
-                    setPendingAssignmentId(null);
-                    localStorage.removeItem('pendingAssignmentCode');
-                    localStorage.removeItem('pendingAssignmentTitle');
-                    localStorage.removeItem('pendingAssignmentId');
-                    localStorage.removeItem('pendingAssignmentHideReview');
-                    if (activeMode === 'set') handleModeChange('single');
-                  }}
+                  onClick={handleCloseAssignment}
                   className="ml-0.5 p-1 rounded-md text-theme-text-muted hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-950/30 transition-colors cursor-pointer"
                   title="Закрыть ДЗ"
                 >
@@ -1016,7 +1483,20 @@ export default function App() {
           {assignmentMeta && (
             <div className="flex items-center flex-1">
               <button
-                onClick={() => handleModeChange('set')}
+                onClick={() => {
+                  handleModeChange('set');
+                  if (assignmentMeta && !activeSessionIdRef.current && userRef.current) {
+                    void openOrResumeAssignment({
+                      code: assignmentMeta.code,
+                      title: assignmentMeta.title,
+                      assignmentId: assignmentMeta.assignmentId ?? pendingAssignmentIdRef.current,
+                      hideReview: assignmentMeta.hideReview,
+                      assignmentType: assignmentMeta.assignmentType ?? 'homework',
+                      classId: assignmentMeta.classId ?? pendingClassId,
+                      switchMode: true,
+                    });
+                  }
+                }}
                 className={`flex-1 py-2 text-xs font-bold rounded-lg transition-all flex items-center justify-center space-x-1.5 ${
                   activeMode === 'set'
                     ? 'bg-indigo-600 text-white shadow-xs'
@@ -1027,16 +1507,7 @@ export default function App() {
                 <span>ДЗ</span>
               </button>
               <button
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setAssignmentMeta(null);
-                  setPendingAssignmentId(null);
-                  localStorage.removeItem('pendingAssignmentCode');
-                  localStorage.removeItem('pendingAssignmentTitle');
-                  localStorage.removeItem('pendingAssignmentId');
-                  localStorage.removeItem('pendingAssignmentHideReview');
-                  if (activeMode === 'set') handleModeChange('single');
-                }}
+                onClick={handleCloseAssignment}
                 className="ml-0.5 p-1 rounded-md text-theme-text-muted hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-950/30 transition-colors cursor-pointer"
                 title="Закрыть ДЗ"
               >
@@ -1059,8 +1530,27 @@ export default function App() {
           )}
         </div>
 
+        {expiredNotice && (
+          <div className="mb-4 p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800 text-xs text-amber-900 dark:text-amber-200 flex items-center justify-between gap-3">
+            <span>{expiredNotice}</span>
+            <button
+              type="button"
+              onClick={() => setExpiredNotice(null)}
+              className="p-1 rounded-md hover:bg-amber-200/50 dark:hover:bg-amber-900/50 cursor-pointer shrink-0"
+              aria-label="Скрыть уведомление"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
+
         {activeMode === 'variant' ? (
-          <VariantView onVariantInfoChange={setVariantInfo} onFinish={handleVariantFinish} />
+          <VariantView
+            key={user?.id ?? 'anon'}
+            userId={user?.id ?? null}
+            onVariantInfoChange={setVariantInfo}
+            onFinish={handleVariantFinish}
+          />
         ) : activeMode === 'set' ? (
           <SetBuilderView
             onSetInfoChange={setSetInfo}
@@ -1073,7 +1563,22 @@ export default function App() {
             isTeacher={profile?.role === 'teacher'}
             initialAnswers={initialSetAnswers ?? undefined}
             initialElapsed={initialSetElapsed}
-            onElapsedChange={(elapsed) => { lastElapsedRef.current = elapsed; }}
+            onElapsedChange={(elapsed) => {
+              lastElapsedRef.current = elapsed;
+              const uid = userRef.current?.id;
+              const aid = pendingAssignmentIdRef.current;
+              if (uid && aid && activeSessionIdRef.current) {
+                saveLocalDraft({
+                  sessionId: activeSessionIdRef.current,
+                  assignmentId: aid,
+                  userId: uid,
+                  answers: buildDraftAnswersMap(lastAnswersRef.current, lastTaskIdsByPosRef.current),
+                  timeSpentSeconds: elapsed,
+                  updatedAt: new Date().toISOString(),
+                  dirty: hasUnsentChangesRef.current,
+                });
+              }
+            }}
             onInitialAnswersApplied={() => setInitialSetAnswers(null)}
             onRequestAuth={() => {
               setShowAuthModal(true);

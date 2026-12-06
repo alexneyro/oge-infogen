@@ -1,10 +1,13 @@
 import React, { useState } from 'react';
-import { History, Zap, FileText, Layers, ClipboardList, Eye, CheckCircle2, XCircle, X, Users, Check } from 'lucide-react';
+import { History, Zap, FileText, Layers, ClipboardList, Eye, CheckCircle2, XCircle, X, Users, Check, Minus } from 'lucide-react';
 import { useAuth } from '../../hooks/useAuth';
 import { useSessionHistory } from '../../hooks/useSessionHistory';
 import { supabase } from '../../lib/supabase';
-import { decodeSetShort, buildSet } from '../../set';
-import { getAnswerKey } from '../../utils/answerKey';
+import {
+  buildReviewEntriesFromAnswers,
+  getUnscoredTasksNote,
+  type ReviewEntry,
+} from '../../utils/sessionAnswers';
 import {
   type HistoryCategory,
   CATEGORY_FILTERS,
@@ -12,16 +15,6 @@ import {
 } from '../../utils/sessionCategory';
 
 const PAGE_SIZE = 50;
-
-interface ReviewEntry {
-  position: number;
-  taskId: number;
-  userAnswer: string;
-  correct: boolean;
-  score: number;
-  maxScore: number;
-  expectedDisplay: string;
-}
 
 export const HistoryPage: React.FC = () => {
   const { user } = useAuth();
@@ -36,7 +29,11 @@ export const HistoryPage: React.FC = () => {
     error: sessionsError,
     reload: reloadSessions,
   } = useSessionHistory(user?.id);
-  const [reviewSession, setReviewSession] = useState<{ title: string; entries: ReviewEntry[] } | null>(null);
+  const [reviewSession, setReviewSession] = useState<{
+    title: string;
+    entries: ReviewEntry[];
+    note: string | null;
+  } | null>(null);
   const [reviewLoading, setReviewLoading] = useState(false);
 
   const toggleCategory = (cat: HistoryCategory) => {
@@ -52,7 +49,11 @@ export const HistoryPage: React.FC = () => {
     setVisibleCount(PAGE_SIZE);
   };
 
-  const openReviewBySessionId = async (sessionId: string, title: string) => {
+  const openReviewBySessionId = async (
+    sessionId: string,
+    title: string,
+    fallbackSetCode?: string | null
+  ) => {
     setReviewLoading(true);
     try {
       const { data, error } = await (supabase as any)
@@ -63,48 +64,12 @@ export const HistoryPage: React.FC = () => {
 
       if (error || !data) return;
 
-      const answers: Record<string, unknown> = data.answers ?? {};
-      const variantSeed: string | null = data.variant_seed ?? null;
-
-      const entries: ReviewEntry[] = [];
-
-      for (const [posStr, val] of Object.entries(answers)) {
-        if (typeof val !== 'object' || val === null) continue;
-        const a = val as {
-          answer: string;
-          correct: boolean;
-          score: number;
-          maxScore: number;
-          taskId: number;
-        };
-        if (!('taskId' in a)) continue;
-
-        entries.push({
-          position: Number(posStr),
-          taskId: a.taskId,
-          userAnswer: a.answer ?? '',
-          correct: a.correct,
-          score: a.score,
-          maxScore: a.maxScore,
-          expectedDisplay: '—',
-        });
-      }
-
-      if (variantSeed) {
-        const cfg = decodeSetShort(variantSeed);
-        if (cfg) {
-          const { entries: builtEntries } = buildSet(cfg);
-          for (const re of entries) {
-            const be = builtEntries.find(e => e.position === re.position);
-            if (be) {
-              re.expectedDisplay = getAnswerKey(be.taskId, be.taskData).display;
-            }
-          }
-        }
-      }
-
-      entries.sort((a, b) => a.position - b.position);
-      setReviewSession({ title, entries });
+      const entries = buildReviewEntriesFromAnswers(
+        data.answers,
+        data.variant_seed || fallbackSetCode || null
+      );
+      const note = getUnscoredTasksNote(data.answers);
+      setReviewSession({ title, entries, note });
     } finally {
       setReviewLoading(false);
     }
@@ -243,9 +208,9 @@ export const HistoryPage: React.FC = () => {
                   }
 
                   const scoreColor =
-                    s.score === s.max_score
+                    s.score !== null && s.max_score !== null && s.score === s.max_score
                       ? 'text-emerald-600 dark:text-emerald-400'
-                      : s.score > 0
+                      : s.score !== null && s.score > 0
                         ? 'text-yellow-600 dark:text-yellow-400'
                         : 'text-red-600 dark:text-red-400';
 
@@ -270,9 +235,22 @@ export const HistoryPage: React.FC = () => {
                       </td>
                       <td className="py-3.5 px-4 font-semibold">
                         {s.status === 'completed' ? (
-                          <span className={scoreColor}>{s.score} / {s.max_score}</span>
+                          s.needs_scoring && s.score === null ? (
+                            <span className="text-amber-600 dark:text-amber-400">баллы считаются</span>
+                          ) : s.score !== null && s.max_score !== null ? (
+                            <div>
+                              <span className={scoreColor}>{s.score} / {s.max_score}</span>
+                              {s.unscored_note && (
+                                <span className="block text-[11px] font-normal text-theme-text-muted">
+                                  {s.unscored_note}
+                                </span>
+                              )}
+                            </div>
+                          ) : (
+                            <span className="text-theme-text-muted">—</span>
+                          )
                         ) : (
-                          <span className="text-theme-text-muted">—</span>
+                          <span className="text-amber-600 dark:text-amber-400 font-medium">не завершена</span>
                         )}
                       </td>
                       <td className="py-3.5 px-4 text-theme-text">{timeStr}</td>
@@ -292,7 +270,8 @@ export const HistoryPage: React.FC = () => {
                             type="button"
                             onClick={() => openReviewBySessionId(
                               s.id,
-                              s.assignment_title || (s.mode === 'mock' ? 'Пробник' : 'Набор')
+                              s.assignment_title || (s.mode === 'mock' ? 'Пробник' : 'Набор'),
+                              s.set_code
                             )}
                             disabled={reviewLoading}
                             className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-indigo-50 dark:bg-indigo-950/50 text-indigo-600 dark:text-indigo-400 border border-indigo-200 dark:border-indigo-800 text-xs font-medium hover:bg-indigo-100 dark:hover:bg-indigo-900/50 transition-colors cursor-pointer"
@@ -357,11 +336,11 @@ export const HistoryPage: React.FC = () => {
             </div>
 
             {/* Итог */}
-            <div className="px-5 pt-4 pb-2">
+            <div className="px-5 pt-4 pb-2 space-y-1">
               <p className="text-sm text-theme-text-sec">
                 Верно:{' '}
                 <span className="font-bold text-theme-text">
-                  {reviewSession.entries.filter(e => e.correct).length}
+                  {reviewSession.entries.filter(e => e.correct === true).length}
                 </span>{' '}
                 из{' '}
                 <span className="font-bold text-theme-text">
@@ -369,13 +348,16 @@ export const HistoryPage: React.FC = () => {
                 </span>{' '}
                 · Баллы:{' '}
                 <span className="font-bold text-theme-text">
-                  {reviewSession.entries.reduce((s, e) => s + e.score, 0)}
+                  {reviewSession.entries.reduce((s, e) => s + (e.score ?? 0), 0)}
                 </span>{' '}
                 /{' '}
                 <span className="font-bold text-theme-text">
-                  {reviewSession.entries.reduce((s, e) => s + e.maxScore, 0)}
+                  {reviewSession.entries.reduce((s, e) => s + (e.maxScore ?? 0), 0)}
                 </span>
               </p>
+              {reviewSession.note && (
+                <p className="text-xs text-amber-600 dark:text-amber-400">{reviewSession.note}</p>
+              )}
             </div>
 
             {/* Таблица */}
@@ -394,9 +376,17 @@ export const HistoryPage: React.FC = () => {
                   {reviewSession.entries.map(entry => (
                     <tr key={entry.position} className="border-b border-theme-border/50 hover:bg-theme-card/50 transition-colors">
                       <td className="py-2.5 pr-3 font-mono text-theme-text-sec">{entry.position}</td>
-                      <td className="py-2.5 pr-3 text-theme-text">ОГЭ {entry.taskId}</td>
+                      <td className="py-2.5 pr-3 text-theme-text">
+                        {entry.taskId > 0 ? `ОГЭ ${entry.taskId}` : '—'}
+                      </td>
                       <td className="py-2.5 pr-3 font-mono">
-                        <span className={entry.correct ? 'text-green-600 dark:text-green-400' : entry.userAnswer ? 'text-red-500 dark:text-red-400' : 'text-theme-text-muted italic'}>
+                        <span className={
+                          entry.correct === true
+                            ? 'text-green-600 dark:text-green-400'
+                            : entry.userAnswer
+                              ? (entry.correct === false ? 'text-red-500 dark:text-red-400' : 'text-theme-text')
+                              : 'text-theme-text-muted italic'
+                        }>
                           {entry.userAnswer || 'нет ответа'}
                         </span>
                       </td>
@@ -405,12 +395,19 @@ export const HistoryPage: React.FC = () => {
                       </td>
                       <td className="py-2.5">
                         <div className="flex items-center gap-1">
-                          {entry.correct
-                            ? <CheckCircle2 size={14} className="text-green-500 shrink-0" />
-                            : <XCircle size={14} className="text-red-400 shrink-0" />
-                          }
+                          {entry.correct === true ? (
+                            <CheckCircle2 size={14} className="text-green-500 shrink-0" />
+                          ) : entry.correct === false ? (
+                            <XCircle size={14} className="text-red-400 shrink-0" />
+                          ) : (
+                            <Minus size={14} className="text-theme-text-muted shrink-0" />
+                          )}
                           <span className="text-theme-text font-mono text-xs">
-                            {entry.score}/{entry.maxScore}
+                            {entry.score !== null && entry.maxScore !== null
+                              ? `${entry.score}/${entry.maxScore}`
+                              : entry.maxScore !== null
+                                ? `—/${entry.maxScore}`
+                                : '—'}
                           </span>
                         </div>
                       </td>

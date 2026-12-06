@@ -4,6 +4,14 @@ import { User, LogOut, History, Bell, GraduationCap, BarChart2, ClipboardList, X
 import { useAuth } from '../hooks/useAuth';
 import { useNotifications } from '../hooks/useNotifications';
 import { signOut } from '../lib/auth';
+import {
+  clearPendingAssignmentStorage,
+  clearLocalDraft,
+  clearSyncedLocalDraftsForUser,
+  clearAllVariantStorage,
+  listLocalDraftsForUser,
+} from '../lib/pendingAssignmentStorage';
+import { updateSessionAnswers } from '../lib/sessions';
 import { AuthModal } from './AuthModal';
 
 function formatNotificationDate(dateStr: string): string {
@@ -252,14 +260,36 @@ export const AuthStub: React.FC = () => {
           <button
             type="button"
             onClick={async () => {
+              const prevUid = user?.id ?? null;
               setIsDropdownOpen(false);
+              if (prevUid) {
+                const drafts = listLocalDraftsForUser(prevUid);
+                for (const draft of drafts) {
+                  if (!draft.dirty) {
+                    clearLocalDraft(prevUid, draft.assignmentId);
+                    continue;
+                  }
+                  if (!draft.sessionId) {
+                    continue;
+                  }
+                  try {
+                    const res = await updateSessionAnswers(
+                      draft.sessionId,
+                      draft.answers,
+                      draft.timeSpentSeconds
+                    );
+                    if (res?.updated || res?.closedOrExpired || res === undefined) {
+                      clearLocalDraft(prevUid, draft.assignmentId);
+                    }
+                  } catch {
+                    // Нет сети / ошибка отправки: оставляем копию под ключом с userId
+                  }
+                }
+              }
               await signOut();
-              // Очищаем данные ДЗ из localStorage
-              localStorage.removeItem('pendingAssignmentCode');
-              localStorage.removeItem('pendingAssignmentTitle');
-              localStorage.removeItem('pendingAssignmentHideReview');
-              localStorage.removeItem('pendingAssignmentId');
-              localStorage.removeItem('pendingSetCode');
+              clearPendingAssignmentStorage();
+              clearSyncedLocalDraftsForUser(prevUid);
+              clearAllVariantStorage();
               navigate('/');
             }}
             className="w-full flex items-center space-x-2 px-3 py-2 text-xs text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 rounded-lg transition-colors cursor-pointer text-left"
