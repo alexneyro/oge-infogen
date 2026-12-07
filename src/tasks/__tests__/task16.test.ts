@@ -329,4 +329,36 @@ describe('Task 16 Level 2 generator & solver invariants', () => {
     expect(orShare).toBeGreaterThanOrEqual(0.12);
     expect(orShare).toBeLessThanOrEqual(0.3);
   });
+
+  it('catches missing-parentheses mutant on every L2 OR max/min task across 300 L2 seeds', () => {
+    let orMaxMinCount = 0;
+
+    for (const d of generated) {
+      if (d.meta?.connective !== 'or') continue;
+      if (d.aggregation !== 'max' && d.aggregation !== 'min') continue;
+      orMaxMinCount++;
+
+      const [pred1, pred2, stmtConn] = parseNonRadixConditionsFromStatement(d.statement);
+      expect(stmtConn).toBe('or');
+
+      const limMatch = d.statement.match(/не превышающих (\d+)/);
+      const limit = limMatch ? Number(limMatch[1]) : 30000;
+      const isMax = d.aggregation === 'max';
+
+      const catchesMutant = d.tests.some((tc) => {
+        const nums = parseTestNumbers(d.kind, tc.input);
+        let res = isMax ? 0 : limit + 1;
+        for (const x of nums) {
+          if (pred1(x) || (pred2(x) && (isMax ? x > res : x < res))) {
+            res = x;
+          }
+        }
+        return String(res) !== tc.expected;
+      });
+
+      expect(catchesMutant).toBe(true);
+    }
+
+    expect(orMaxMinCount).toBeGreaterThan(0);
+  });
 });

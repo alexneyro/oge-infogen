@@ -2488,6 +2488,89 @@ function generateL2(rng: ReturnType<typeof makeRng>): Task16Data {
       for (const tc of suite) {
         if (tc.filter(combinedTest).length === 0) return null;
       }
+
+      const c1Test = ctx.cond1!.test;
+      const c2Test = ctx.cond2!.test;
+      const isMax = agg === 'max';
+
+      const mutatesWithoutParens = (nums: number[]): boolean => {
+        const trueVal = calcWithCond(nums, combinedTest, ctx);
+        let res = isMax ? 0 : ctx.LIMIT + 1;
+        for (const x of nums) {
+          if (c1Test(x) || (c2Test(x) && (isMax ? x > res : x < res))) {
+            res = x;
+          }
+        }
+        return res !== trueVal;
+      };
+
+      if (!suite.slice(1).some(mutatesWithoutParens)) {
+        const t2 = [...suite[1]];
+        const trueExt = isMax ? Math.max(...t2) : Math.min(...t2);
+
+        // Case A: an element in t2 already satisfies c1 and is strictly worse than trueExt -> move it to the end
+        const existingIdx = t2.findIndex(
+          (x) => c1Test(x) && (isMax ? x < trueExt : x > trueExt)
+        );
+        if (existingIdx !== -1) {
+          const [worseEl] = t2.splice(existingIdx, 1);
+          t2.push(worseEl);
+          suite[1] = t2;
+        } else {
+          // Find a replaceable index in t2 that preserves trueExt and pool representation
+          const poolACount = t2.filter((x) => c1Test(x) && !c2Test(x)).length;
+          const poolBCount = t2.filter((x) => !c1Test(x) && c2Test(x)).length;
+          const poolBothCount = t2.filter((x) => c1Test(x) && c2Test(x)).length;
+          const trueExtCount = t2.filter((x) => x === trueExt).length;
+
+          const isProtected = (x: number): boolean => {
+            if (x === trueExt && trueExtCount <= 1) return true;
+            if (c1Test(x) && !c2Test(x) && poolACount <= 1) return true;
+            if (!c1Test(x) && c2Test(x) && poolBCount <= 1) return true;
+            if (poolBoth.length > 0 && c1Test(x) && c2Test(x) && poolBothCount <= 1) return true;
+            return false;
+          };
+
+          const worseC1Candidates = matching.filter(
+            (x) => c1Test(x) && (isMax ? x < trueExt : x > trueExt)
+          );
+          const repIdx = t2.findIndex((x) => !isProtected(x));
+
+          if (worseC1Candidates.length > 0 && repIdx !== -1) {
+            const worseEl = safePick(worseC1Candidates, rng);
+            if (worseEl === null) return null;
+            t2.splice(repIdx, 1);
+            t2.push(worseEl);
+            suite[1] = t2;
+          } else {
+            // Rare edge: trueExt itself is the worst element of c1; insert a better same-pool c1 element before it and move trueExt to end
+            const trueExtInPoolA = c1Test(trueExt) && !c2Test(trueExt);
+            const betterSamePool = (trueExtInPoolA ? poolA : poolBoth).filter((x) =>
+              isMax ? x > trueExt : x < trueExt
+            );
+            const betterFallback = matching.filter(
+              (x) => c1Test(x) && (isMax ? x > trueExt : x < trueExt)
+            );
+            const betterEl = safePick(
+              betterSamePool.length > 0 ? betterSamePool : betterFallback,
+              rng
+            );
+            const extIdx = t2.indexOf(trueExt);
+            if (betterEl === null || extIdx === -1) return null;
+            t2[extIdx] = betterEl;
+            const repIdx2 = t2.findIndex((x, i) => i !== extIdx && !isProtected(x));
+            if (repIdx2 !== -1) {
+              t2.splice(repIdx2, 1);
+            }
+            t2.push(trueExt);
+            suite[1] = t2;
+          }
+        }
+
+        if (!mutatesWithoutParens(suite[1])) {
+          return null;
+        }
+      }
     }
     return suite;
   };
