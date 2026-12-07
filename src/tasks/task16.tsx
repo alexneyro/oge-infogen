@@ -33,6 +33,18 @@ function keyToLang(key: string): ProgrammingLanguage {
   }
 }
 
+export interface Task16DiagnosticMeta {
+  families: string[];
+  negatedFlags?: boolean[];
+  kValues?: number[];
+  dValues?: number[];
+  attempts?: number;
+  conditionAttempts?: number;
+  totalConditionAttempts?: number;
+  fallbackUsed?: boolean;
+  isIntegerMode?: boolean;
+}
+
 export interface Task16Data {
   statement: string;
   sampleInput: string;
@@ -47,6 +59,7 @@ export interface Task16Data {
   explanation: string;
   kind?: 'for' | 'while' | 'radix';
   aggregation?: 'sum' | 'count' | 'max' | 'min' | 'avg';
+  meta?: Task16DiagnosticMeta;
 }
 
 export interface ParsedAnswer16 {
@@ -1030,6 +1043,8 @@ type CondFamily =
   | 'divisibility'
   | 'compare'
   | 'decimal'
+  | 'ends_digit'
+  | 'digit_count'
   | 'radix_sum_div'
   | 'radix_has_digit'
   | 'perfect_square'
@@ -1057,6 +1072,13 @@ interface Condition {
   pas: string;                  // то же для Паскаля, напр. 'x mod 7 = 0'
   cpp: string;                  // то же для C++, напр. 'x % 7 == 0'
   preamble?: ConditionPreamble; // вычисляемый перед ифом блок
+  diagFamily?: string;          // диагностическое семейство (ends_digit / digit_count для L2 и decimal sub)
+  divK?: number;                // k для кратности
+  endDigit?: number;            // d для оканчивается на d
+  negated?: boolean;            // признак отрицания
+  compareSub?: 'gt' | 'lt' | 'gte' | 'lte';
+  compareX?: number;
+  digitSub?: 'two_digit' | 'three_digit';
 }
 
 function formatNum(x: number): string {
@@ -1092,6 +1114,178 @@ function getAggStr(agg: 'max' | 'min' | 'sum' | 'count', cond: Condition): strin
   if (agg === 'min') return `наименьшее число последовательности, которое ${cond.textSingular}`;
   if (agg === 'sum') return `сумму элементов последовательности, которые ${cond.textPlural}`;
   return `количество элементов последовательности, которые ${cond.textPlural}`;
+}
+
+function gcdInt(a: number, b: number): number {
+  let x = Math.abs(a);
+  let y = Math.abs(b);
+  while (y !== 0) {
+    const t = x % y;
+    x = y;
+    y = t;
+  }
+  return x;
+}
+
+function lcmInt(a: number, b: number): number {
+  return (Math.abs(a) * Math.abs(b)) / gcdInt(a, b);
+}
+
+function makeDivisibilityCondition(k: number, negated: boolean = false): Condition {
+  if (!negated) {
+    return {
+      family: 'divisibility',
+      textPlural: `кратны ${k}`,
+      textSingular: `кратно ${k}`,
+      textGenitivePlural: `чисел, кратных ${k},`,
+      textNeuter: `кратное ${k}`,
+      test: (x) => x % k === 0,
+      py: `x % ${k} == 0`,
+      pas: `x mod ${k} = 0`,
+      cpp: `x % ${k} == 0`,
+      divK: k,
+      negated: false,
+    };
+  }
+  return {
+    family: 'divisibility',
+    textPlural: `не кратны ${k}`,
+    textSingular: `не кратно ${k}`,
+    textGenitivePlural: `чисел, не кратных ${k},`,
+    textNeuter: `не кратное ${k}`,
+    test: (x) => x % k !== 0,
+    py: `x % ${k} != 0`,
+    pas: `x mod ${k} <> 0`,
+    cpp: `x % ${k} != 0`,
+    divK: k,
+    negated: true,
+  };
+}
+
+function makeEndsDigitCondition(d: number, negated: boolean = false): Condition {
+  if (!negated) {
+    return {
+      family: 'ends_digit',
+      textPlural: `оканчиваются на цифру ${d}`,
+      textSingular: `оканчивается на цифру ${d}`,
+      textGenitivePlural: `чисел, оканчивающихся на цифру ${d},`,
+      textNeuter: `оканчивающееся на цифру ${d}`,
+      test: (x) => Math.abs(x) % 10 === d,
+      py: `x % 10 == ${d}`,
+      pas: `x mod 10 = ${d}`,
+      cpp: `x % 10 == ${d}`,
+      diagFamily: 'ends_digit',
+      endDigit: d,
+      negated: false,
+    };
+  }
+  return {
+    family: 'ends_digit',
+    textPlural: `не оканчиваются на цифру ${d}`,
+    textSingular: `не оканчивается на цифру ${d}`,
+    textGenitivePlural: `чисел, не оканчивающихся на цифру ${d},`,
+    textNeuter: `не оканчивающееся на цифру ${d}`,
+    test: (x) => Math.abs(x) % 10 !== d,
+    py: `x % 10 != ${d}`,
+    pas: `x mod 10 <> ${d}`,
+    cpp: `x % 10 != ${d}`,
+    diagFamily: 'ends_digit',
+    endDigit: d,
+    negated: true,
+  };
+}
+
+function makeDigitCountCondition(sub: 'two_digit' | 'three_digit'): Condition {
+  if (sub === 'two_digit') {
+    return {
+      family: 'digit_count',
+      textPlural: 'являются двузначными',
+      textSingular: 'является двузначным',
+      textGenitivePlural: 'двузначных чисел',
+      textNeuter: 'двузначное',
+      test: (x) => x >= 10 && x <= 99,
+      py: '10 <= x <= 99',
+      pas: '(x >= 10) and (x <= 99)',
+      cpp: 'x >= 10 && x <= 99',
+      diagFamily: 'digit_count',
+      digitSub: 'two_digit',
+    };
+  }
+  return {
+    family: 'digit_count',
+    textPlural: 'являются трёхзначными',
+    textSingular: 'является трёхзначным',
+    textGenitivePlural: 'трёхзначных чисел',
+    textNeuter: 'трёхзначное',
+    test: (x) => x >= 100 && x <= 999,
+    py: '100 <= x <= 999',
+    pas: '(x >= 100) and (x <= 999)',
+    cpp: 'x >= 100 && x <= 999',
+    diagFamily: 'digit_count',
+    digitSub: 'three_digit',
+  };
+}
+
+function makeCompareCondition(sub: 'gt' | 'lt' | 'gte' | 'lte', X: number): Condition {
+  const formattedX = formatNum(X);
+  if (sub === 'gt') {
+    return {
+      family: 'compare',
+      textPlural: `строго больше ${formattedX}`,
+      textSingular: `строго больше ${formattedX}`,
+      textGenitivePlural: `чисел, строго больших ${formattedX},`,
+      textNeuter: `строго большее ${formattedX}`,
+      test: (x) => x > X,
+      py: `x > ${X}`,
+      pas: `x > ${X}`,
+      cpp: `x > ${X}`,
+      compareSub: sub,
+      compareX: X,
+    };
+  }
+  if (sub === 'lt') {
+    return {
+      family: 'compare',
+      textPlural: `строго меньше ${formattedX}`,
+      textSingular: `строго меньше ${formattedX}`,
+      textGenitivePlural: `чисел, строго меньших ${formattedX},`,
+      textNeuter: `строго меньшее ${formattedX}`,
+      test: (x) => x < X,
+      py: `x < ${X}`,
+      pas: `x < ${X}`,
+      cpp: `x < ${X}`,
+      compareSub: sub,
+      compareX: X,
+    };
+  }
+  if (sub === 'gte') {
+    return {
+      family: 'compare',
+      textPlural: `не меньше ${formattedX}`,
+      textSingular: `не меньше ${formattedX}`,
+      textGenitivePlural: `чисел, не меньших ${formattedX},`,
+      textNeuter: `не меньшее ${formattedX}`,
+      test: (x) => x >= X,
+      py: `x >= ${X}`,
+      pas: `x >= ${X}`,
+      cpp: `x >= ${X}`,
+      compareSub: sub,
+      compareX: X,
+    };
+  }
+  return {
+    family: 'compare',
+    textPlural: `не превышают ${formattedX}`,
+    textSingular: `не превышает ${formattedX}`,
+    textGenitivePlural: `чисел, не превышающих ${formattedX},`,
+    textNeuter: `не превышающее ${formattedX}`,
+    test: (x) => x <= X,
+    py: `x <= ${X}`,
+    pas: `x <= ${X}`,
+    cpp: `x <= ${X}`,
+    compareSub: sub,
+    compareX: X,
+  };
 }
 
 function makeConditionForFamily(
@@ -1144,7 +1338,8 @@ function makeConditionForFamily(
         test: (x) => x % k === 0,
         py: `x % ${k} == 0`,
         pas: `x mod ${k} = 0`,
-        cpp: `x % ${k} == 0`
+        cpp: `x % ${k} == 0`,
+        divK: k
       };
     }
 
@@ -1248,7 +1443,9 @@ function makeConditionForFamily(
           test: (x) => Math.abs(x) % 10 === d,
           py: `x % 10 == ${d}`,
           pas: `x mod 10 = ${d}`,
-          cpp: `x % 10 == ${d}`
+          cpp: `x % 10 == ${d}`,
+          diagFamily: 'ends_digit',
+          endDigit: d
         };
       } else if (sub === 'two_digit') {
         return {
@@ -1260,7 +1457,8 @@ function makeConditionForFamily(
           test: (x) => x >= 10 && x <= 99,
           py: '10 <= x <= 99',
           pas: '(x >= 10) and (x <= 99)',
-          cpp: 'x >= 10 && x <= 99'
+          cpp: 'x >= 10 && x <= 99',
+          diagFamily: 'digit_count'
         };
       } else {
         return {
@@ -1272,9 +1470,20 @@ function makeConditionForFamily(
           test: (x) => x >= 100 && x <= 999,
           py: '100 <= x <= 999',
           pas: '(x >= 100) and (x <= 999)',
-          cpp: 'x >= 100 && x <= 999'
+          cpp: 'x >= 100 && x <= 999',
+          diagFamily: 'digit_count'
         };
       }
+    }
+
+    case 'ends_digit': {
+      const d = rng.int(0, 9);
+      return makeEndsDigitCondition(d, false);
+    }
+
+    case 'digit_count': {
+      const sub = rng.pick(['two_digit', 'three_digit'] as const);
+      return makeDigitCountCondition(sub);
     }
 
     case 'radix_sum_div': {
@@ -1510,6 +1719,8 @@ interface CondContext {
   combinedTest: (x: number) => boolean;
   poolA: number[];
   poolB: number[];
+  conditionAttempts?: number;
+  fallbackUsed?: boolean;
 }
 
 function generateL2(rng: ReturnType<typeof makeRng>): Task16Data {
@@ -1692,7 +1903,8 @@ function generateL2(rng: ReturnType<typeof makeRng>): Task16Data {
 
     return {
       kind, agg, isIntegerMode, LIMIT, NMAX, radixP, radixM, radixD, radixDStr,
-      cond1, cond2, matching, nonMatching, combinedTest, poolA, poolB
+      cond1, cond2, matching, nonMatching, combinedTest, poolA, poolB,
+      conditionAttempts: 0, fallbackUsed: true
     };
   };
 
@@ -1772,7 +1984,8 @@ function generateL2(rng: ReturnType<typeof makeRng>): Task16Data {
 
       const ctx: CondContext = {
         kind, agg, isIntegerMode, LIMIT, NMAX, radixP, radixM, radixD, radixDStr,
-        cond1: null, cond2: null, matching, nonMatching, combinedTest, poolA, poolB
+        cond1: null, cond2: null, matching, nonMatching, combinedTest, poolA, poolB,
+        conditionAttempts: 1, fallbackUsed: false
       };
       if (!poolsViable(ctx)) return null;
       return ctx;
@@ -1782,17 +1995,234 @@ function generateL2(rng: ReturnType<typeof makeRng>): Task16Data {
     let cond2: Condition | null = null;
     let matching: number[] = [];
     let nonMatching: number[] = [];
+    let condAttempts = 0;
 
-    for (let attempt = 0; attempt < 20; attempt++) {
+    const L2_NEGATION_PROB = 0.21;
+    const roundThreshold = (raw: number): number => {
+      if (LIMIT <= 1000) return Math.round(raw / 10) * 10;
+      if (LIMIT <= 5000) return Math.round(raw / 100) * 100;
+      return Math.round(raw / 1000) * 1000;
+    };
+
+    const pickCompareCond = (allowedSubs?: ('gt' | 'lt' | 'gte' | 'lte')[]): Condition => {
+      const defaultSubs: ('gt' | 'lt' | 'gte' | 'lte')[] =
+        agg === 'min' ? ['gte', 'gt'] : agg === 'max' ? ['lte', 'lt'] : ['gt', 'lt', 'gte', 'lte'];
+      const sub = rng.pick(allowedSubs ?? defaultSubs);
+      const halfLimit = Math.floor(LIMIT * 0.5);
+      if (isIntegerMode) {
+        const minAbsNeg = LIMIT <= 1000 ? 90 : 100;
+        if (sub === 'gt' || sub === 'gte') {
+          const raw = rng.int(-halfLimit, -minAbsNeg);
+          let X = roundThreshold(raw);
+          X = Math.max(-halfLimit, Math.min(-minAbsNeg, X));
+          return makeCompareCondition(sub, X);
+        } else {
+          const raw = rng.int(minAbsNeg, halfLimit);
+          let X = roundThreshold(raw);
+          X = Math.max(minAbsNeg, Math.min(halfLimit, X));
+          return makeCompareCondition(sub, X);
+        }
+      } else {
+        const minX = Math.max(10, Math.floor(LIMIT * 0.1));
+        const raw = rng.int(minX, halfLimit);
+        let X = roundThreshold(raw);
+        X = Math.max(minX, Math.min(halfLimit, X));
+        return makeCompareCondition(sub, X);
+      }
+    };
+
+    const buildL2Pair = (): [Condition, Condition] => {
       const families: CondFamily[] = isIntegerMode
         ? ['parity', 'divisibility', 'compare']
-        : ['parity', 'divisibility', 'compare', 'decimal'];
+        : ['parity', 'divisibility', 'compare', 'ends_digit', 'digit_count'];
 
       const fam1 = rng.pick(families);
-      const fam2 = rng.pick(families.filter((f) => f !== fam1));
+      let c1: Condition;
 
-      const c1 = makeConditionForFamily(fam1, rng, LIMIT, isIntegerMode, agg);
-      const c2 = makeConditionForFamily(fam2, rng, LIMIT, isIntegerMode, agg);
+      if (fam1 === 'parity') {
+        c1 = makeConditionForFamily('parity', rng, LIMIT, isIntegerMode, agg);
+      } else if (fam1 === 'divisibility') {
+        const k = rng.int(3, 9);
+        const neg1 = rng.next() < L2_NEGATION_PROB;
+        c1 = makeDivisibilityCondition(k, neg1);
+      } else if (fam1 === 'compare') {
+        c1 = pickCompareCond();
+      } else if (fam1 === 'ends_digit') {
+        const d = rng.int(0, 9);
+        const neg1 = rng.next() < L2_NEGATION_PROB;
+        c1 = makeEndsDigitCondition(d, neg1);
+      } else {
+        c1 = makeDigitCountCondition(rng.pick(['two_digit', 'three_digit'] as const));
+      }
+
+      const compatibleFam2 = families.filter((f2) => {
+        if (f2 === fam1) return false;
+        if (f2 === 'parity') {
+          if (c1.family === 'divisibility' && !c1.negated && (c1.divK! % 2 === 0)) return false;
+          if (c1.family === 'ends_digit' && !c1.negated) return false;
+          return true;
+        }
+        if (f2 === 'divisibility') {
+          return true;
+        }
+        if (f2 === 'ends_digit') {
+          if (c1.family === 'divisibility' && c1.negated && c1.divK === 5) return false;
+          return true;
+        }
+        if (f2 === 'digit_count') {
+          if (c1.family === 'compare') {
+            if (agg === 'max' || agg === 'min') return false;
+            const xVal = c1.compareX ?? 0;
+            return xVal >= 200 && xVal <= 800;
+          }
+          return true;
+        }
+        if (f2 === 'compare') {
+          if (c1.family === 'digit_count' && (agg === 'max' || agg === 'min')) return false;
+          return true;
+        }
+        return true;
+      });
+
+      const fam2 = rng.pick(compatibleFam2);
+      let c2: Condition;
+
+      if (fam2 === 'parity') {
+        if (c1.family === 'divisibility' && c1.negated && (c1.divK! % 2 === 0)) {
+          // нечётно гарантирует x % (чётное k) != 0, поэтому чётно
+          c2 = {
+            family: 'parity',
+            textPlural: 'чётны',
+            textSingular: 'чётно',
+            textGenitivePlural: 'чётных чисел',
+            textNeuter: 'чётное',
+            test: (x) => x % 2 === 0,
+            py: 'x % 2 == 0',
+            pas: 'x mod 2 = 0',
+            cpp: 'x % 2 == 0'
+          };
+        } else {
+          c2 = makeConditionForFamily('parity', rng, LIMIT, isIntegerMode, agg);
+        }
+      } else if (fam2 === 'divisibility') {
+        const allKs = [3, 4, 5, 6, 7, 8, 9];
+        const canNeg2 = !c1.negated;
+        let neg2 = canNeg2 && rng.next() < L2_NEGATION_PROB;
+
+        const getValidKs = (isNeg: boolean): number[] => {
+          if (c1.family === 'parity') {
+            const c1Even = c1.py === 'x % 2 == 0';
+            if (!isNeg || !c1Even) return [3, 5, 7, 9];
+            return allKs;
+          }
+          if (c1.family === 'ends_digit') {
+            const d = c1.endDigit!;
+            return allKs.filter((k) => {
+              if (d % gcdInt(k, 10) !== 0) return false;
+              if (k === 5) {
+                // кратно 5 и оканчивается на 0/5 избыточно; не кратно 5 и оканчивается на 0/5 пусто
+                // работает только (не оканчивается на 0/5) и (кратно 5)
+                return Boolean(c1.negated) && !isNeg;
+              }
+              if (!c1.negated && !isNeg) {
+                return Math.floor(LIMIT / lcmInt(k, 10)) >= 30;
+              }
+              return true;
+            });
+          }
+          if (c1.family === 'digit_count' && c1.digitSub === 'two_digit' && !isNeg) {
+            return [3];
+          }
+          return allKs;
+        };
+
+        let validKs = getValidKs(neg2);
+        if (validKs.length === 0) {
+          neg2 = canNeg2 ? !neg2 : false;
+          validKs = getValidKs(neg2);
+        }
+        const k2 = rng.pick(validKs);
+        c2 = makeDivisibilityCondition(k2, neg2);
+      } else if (fam2 === 'ends_digit') {
+        let neg2 = !c1.negated && rng.next() < L2_NEGATION_PROB;
+        if (c1.family === 'parity') {
+          neg2 = true;
+        } else if (c1.family === 'digit_count' && c1.digitSub === 'two_digit') {
+          neg2 = true;
+        } else if (c1.family === 'divisibility') {
+          const k = c1.divK!;
+          if (k === 5) neg2 = true;
+          else if (!c1.negated && LIMIT < 3000 && k >= 7) neg2 = true;
+        } else if (
+          c1.family === 'compare' &&
+          LIMIT === 1000 &&
+          (c1.compareSub === 'lt' || c1.compareSub === 'lte') &&
+          (c1.compareX ?? 0) < 310
+        ) {
+          neg2 = true;
+        }
+
+        let validDs: number[];
+        if (c1.family === 'parity') {
+          const c1Even = c1.py === 'x % 2 == 0';
+          validDs = c1Even ? [0, 2, 4, 6, 8] : [1, 3, 5, 7, 9];
+        } else if (c1.family === 'divisibility') {
+          const k = c1.divK!;
+          if (k === 5) {
+            validDs = [0, 5];
+          } else {
+            const g = gcdInt(k, 10);
+            validDs = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9].filter((d) => d % g === 0);
+          }
+        } else {
+          validDs = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
+        }
+
+        const d2 = rng.pick(validDs);
+        c2 = makeEndsDigitCondition(d2, neg2);
+      } else if (fam2 === 'digit_count') {
+        let validSubs: ('two_digit' | 'three_digit')[] = ['two_digit', 'three_digit'];
+        if (c1.family === 'divisibility' && !c1.negated && (c1.divK! >= 4)) {
+          validSubs = ['three_digit'];
+        } else if (c1.family === 'ends_digit' && !c1.negated) {
+          validSubs = ['three_digit'];
+        } else if (c1.family === 'compare') {
+          validSubs = ['three_digit'];
+        }
+        c2 = makeDigitCountCondition(rng.pick(validSubs));
+      } else {
+        // fam2 === 'compare'
+        if (c1.family === 'digit_count') {
+          if (c1.digitSub === 'two_digit') {
+            const sub = rng.pick(['gt', 'gte'] as const);
+            const X = rng.pick([30, 40, 50, 60]);
+            c2 = makeCompareCondition(sub, X);
+          } else {
+            const sub = rng.pick(['gt', 'lt', 'gte', 'lte'] as const);
+            const X = rng.pick([200, 300, 400, 500, 600, 700, 800]);
+            c2 = makeCompareCondition(sub, X);
+          }
+        } else if (c1.family === 'ends_digit' && !c1.negated && LIMIT === 1000) {
+          const allowedSubs: ('gt' | 'lt' | 'gte' | 'lte')[] =
+            agg === 'min' ? ['gte', 'gt'] : agg === 'max' ? ['lte', 'lt'] : ['gt', 'lt', 'gte', 'lte'];
+          const sub = rng.pick(allowedSubs);
+          if (sub === 'lt' || sub === 'lte') {
+            const X = rng.pick([310, 320, 330, 340, 350, 360, 370, 380, 390, 400, 410, 420, 430, 440, 450, 460, 470, 480, 490, 500]);
+            c2 = makeCompareCondition(sub, X);
+          } else {
+            c2 = pickCompareCond([sub]);
+          }
+        } else {
+          c2 = pickCompareCond();
+        }
+      }
+
+      return [c1, c2];
+    };
+
+    for (let attempt = 0; attempt < 20; attempt++) {
+      condAttempts = attempt + 1;
+      const [c1, c2] = buildL2Pair();
 
       let c1Count = 0;
       let c2Count = 0;
@@ -1841,6 +2271,8 @@ function generateL2(rng: ReturnType<typeof makeRng>): Task16Data {
 
     if (matching.length < 20) {
       const fbCtx = buildFallbackConditions(kind, agg, isIntegerMode, LIMIT, NMAX, radixP, radixM, radixD, radixDStr);
+      fbCtx.conditionAttempts = condAttempts;
+      fbCtx.fallbackUsed = true;
       if (!poolsViable(fbCtx)) return null;
       return fbCtx;
     }
@@ -1859,7 +2291,8 @@ function generateL2(rng: ReturnType<typeof makeRng>): Task16Data {
 
     const ctx: CondContext = {
       kind, agg, isIntegerMode, LIMIT, NMAX, radixP, radixM, radixD, radixDStr,
-      cond1, cond2, matching, nonMatching, combinedTest, poolA, poolB
+      cond1, cond2, matching, nonMatching, combinedTest, poolA, poolB,
+      conditionAttempts: condAttempts, fallbackUsed: false
     };
     if (!poolsViable(ctx)) return null;
     return ctx;
@@ -2093,10 +2526,20 @@ function generateL2(rng: ReturnType<typeof makeRng>): Task16Data {
   let lastCtx: CondContext | null = null;
   let finalCtx: CondContext | null = null;
   let finalSuite: number[][] | null = null;
+  let outerAttempts = 0;
+  let totalCondAttempts = 0;
+  let anyFallbackUsed = false;
 
   for (let genAttempt = 0; genAttempt < 8; genAttempt++) {
+    outerAttempts = genAttempt + 1;
     const ctx = buildConditions();
-    if (ctx) lastCtx = ctx;
+    if (ctx) {
+      lastCtx = ctx;
+      totalCondAttempts += ctx.conditionAttempts ?? 0;
+      if (ctx.fallbackUsed) anyFallbackUsed = true;
+    } else {
+      totalCondAttempts += 1;
+    }
     if (!ctx) continue;
     for (let testAttempt = 0; testAttempt < 10; testAttempt++) {
       const suite = buildTestSuite(ctx);
@@ -2110,6 +2553,7 @@ function generateL2(rng: ReturnType<typeof makeRng>): Task16Data {
   }
 
   if (!finalSuite || !finalCtx) {
+    anyFallbackUsed = true;
     const fallbackKind = (lastCtx?.kind === 'radix' || !lastCtx) ? 'while' : lastCtx.kind;
     const fallbackAgg = lastCtx ? lastCtx.agg : 'max';
     const fallbackIsIntegerMode = lastCtx ? lastCtx.isIntegerMode : false;
@@ -2468,6 +2912,14 @@ function generateL2(rng: ReturnType<typeof makeRng>): Task16Data {
 
   const explanation = `Алгоритм решения:\n${step1}\n${step2}\n${step3}\n${step4}\n${step5}\n\n${typError}`;
 
+  const diagConds = [cond1, cond2].filter((c): c is Condition => Boolean(c));
+  const diagFamilies = kind === 'radix'
+    ? ['radix']
+    : diagConds.map((c) => c.diagFamily ?? c.family);
+  const diagNegated = diagConds.map((c) => Boolean(c.negated));
+  const diagKValues = diagConds.map((c) => c.divK).filter((v): v is number => typeof v === 'number');
+  const diagDValues = diagConds.map((c) => c.endDigit).filter((v): v is number => typeof v === 'number');
+
   return {
     kind,
     aggregation: agg,
@@ -2477,7 +2929,18 @@ function generateL2(rng: ReturnType<typeof makeRng>): Task16Data {
     tests,
     solutionCode,
     hint,
-    explanation
+    explanation,
+    meta: {
+      families: diagFamilies,
+      negatedFlags: diagNegated,
+      kValues: diagKValues,
+      dValues: diagDValues,
+      attempts: outerAttempts,
+      conditionAttempts: finalCtx.conditionAttempts ?? 0,
+      totalConditionAttempts: totalCondAttempts,
+      fallbackUsed: anyFallbackUsed || Boolean(finalCtx.fallbackUsed),
+      isIntegerMode,
+    }
   };
 }
 
@@ -2690,6 +3153,7 @@ function buildTask16L3Data(
         `— Обработка завершающего нуля: ноль является признаком конца ввода и не должен влиять на результат или позицию.\n` +
         `— Увеличение счётчика i только для подходящих чисел: номер i должен увеличиваться на каждом шаге цикла для ВСЕХ чисел последовательности.`;
 
+    const l3Conds = [condA, condB].filter((c): c is Condition => Boolean(c));
     return {
       kind: loopKind,
       aggregation: agg,
@@ -2703,7 +3167,11 @@ function buildTask16L3Data(
         cpp: cppCode
       },
       hint,
-      explanation
+      explanation,
+      meta: {
+        families: l3Conds.map((c) => c.family),
+        isIntegerMode,
+      }
     };
   } else if (outputMode === 'one') {
     const seqTypeStr = isIntegerMode ? 'целых' : 'натуральных';
@@ -2907,6 +3375,7 @@ function buildTask16L3Data(
         `— Использование логического флага (found): начальное значение False, при найденном элементе меняется на True.\n` +
         `— Инициализация начальным экстремумом: присвоить переменной заведомо невозможное значение (например, ${initExample}), а в конце проверить, изменилось ли значение переменной.`;
 
+    const l3CondsOne = [condA, condB].filter((c): c is Condition => Boolean(c));
     return {
       kind: loopKind,
       aggregation: agg,
@@ -2920,7 +3389,11 @@ function buildTask16L3Data(
         cpp: cppCode
       },
       hint,
-      explanation
+      explanation,
+      meta: {
+        families: l3CondsOne.map((c) => c.family),
+        isIntegerMode,
+      }
     };
   } else {
     if (!condB) {
@@ -3358,6 +3831,7 @@ function buildTask16L3Data(
           ? `\n\nТипичная ошибка: путать условия для первой и второй строк и вычислять агрегацию по условию флага.`
           : '');
 
+    const l3CondsTwo = [condA, condB].filter((c): c is Condition => Boolean(c));
     return {
       kind: loopKind,
       aggregation: agg,
@@ -3371,7 +3845,11 @@ function buildTask16L3Data(
         cpp: cppCode
       },
       hint,
-      explanation
+      explanation,
+      meta: {
+        families: l3CondsTwo.map((c) => c.family),
+        isIntegerMode,
+      }
     };
   }
 }
