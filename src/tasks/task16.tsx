@@ -43,6 +43,8 @@ export interface Task16DiagnosticMeta {
   totalConditionAttempts?: number;
   fallbackUsed?: boolean;
   isIntegerMode?: boolean;
+  connective?: 'and' | 'or';
+  orPairKind?: 'diff_families' | 'div_div' | 'compare_range';
 }
 
 export interface Task16Data {
@@ -1705,6 +1707,8 @@ function safePick<T>(arr: T[] | undefined | null, rng: ReturnType<typeof makeRng
 interface CondContext {
   kind: 'for' | 'while' | 'radix';
   agg: 'sum' | 'count' | 'max' | 'min';
+  connective: 'and' | 'or';
+  orPairKind?: 'diff_families' | 'div_div' | 'compare_range';
   isIntegerMode: boolean;
   LIMIT: number;
   NMAX: number;
@@ -1719,12 +1723,14 @@ interface CondContext {
   combinedTest: (x: number) => boolean;
   poolA: number[];
   poolB: number[];
+  poolBoth: number[];
   conditionAttempts?: number;
   fallbackUsed?: boolean;
 }
 
 function generateL2(rng: ReturnType<typeof makeRng>): Task16Data {
   const LIMIT_CANDIDATES = [1000, 3000, 5000, 10000, 30000];
+  const L2_OR_PROB = 0.46;
 
   const calcWithCond = (nums: number[], testFn: (x: number) => boolean, ctx: CondContext): number => {
     const matched = nums.filter(testFn);
@@ -1772,6 +1778,21 @@ function generateL2(rng: ReturnType<typeof makeRng>): Task16Data {
     if (allCond1Same || allCond2Same) {
       return false;
     }
+
+    if (ctx.connective === 'or') {
+      const andTest = (x: number) => testCond1(x) && testCond2(x);
+      const allAndSame = suite.every(
+        (tc) => calcWithCond(tc, andTest, ctx) === calcWithCond(tc, ctx.combinedTest, ctx)
+      );
+      if (allAndSame) return false;
+
+      const flat = suite.flat();
+      if (!flat.some((x) => testCond1(x) && !testCond2(x))) return false;
+      if (!flat.some((x) => !testCond1(x) && testCond2(x))) return false;
+      if (!flat.some((x) => !testCond1(x) && !testCond2(x))) return false;
+      if (ctx.poolBoth.length > 0 && !flat.some((x) => testCond1(x) && testCond2(x))) return false;
+    }
+
     return true;
   };
 
@@ -1902,15 +1923,24 @@ function generateL2(rng: ReturnType<typeof makeRng>): Task16Data {
     }
 
     return {
-      kind, agg, isIntegerMode, LIMIT, NMAX, radixP, radixM, radixD, radixDStr,
-      cond1, cond2, matching, nonMatching, combinedTest, poolA, poolB,
+      kind, agg, connective: 'and', isIntegerMode, LIMIT, NMAX, radixP, radixM, radixD, radixDStr,
+      cond1, cond2, matching, nonMatching, combinedTest, poolA, poolB, poolBoth: matching,
       conditionAttempts: 0, fallbackUsed: true
     };
   };
 
   const poolsViable = (ctx: CondContext): boolean => {
     if (ctx.matching.length === 0) return false;
-    const { agg, matching, poolA, poolB } = ctx;
+    const { agg, connective, matching, nonMatching, poolA, poolB } = ctx;
+    if (connective === 'or') {
+      if (poolA.length === 0 || poolB.length === 0 || nonMatching.length === 0) return false;
+      if (agg === 'sum' || agg === 'count') {
+        const hasPoolA = poolA.some((x) => Math.abs(x) > 10);
+        const hasPoolB = poolB.some((x) => Math.abs(x) > 10);
+        return hasPoolA && hasPoolB;
+      }
+      return true;
+    }
     if (agg === 'max') {
       let mMin = Infinity;
       for (let i = 0; i < matching.length; i++) {
@@ -1983,8 +2013,8 @@ function generateL2(rng: ReturnType<typeof makeRng>): Task16Data {
       }
 
       const ctx: CondContext = {
-        kind, agg, isIntegerMode, LIMIT, NMAX, radixP, radixM, radixD, radixDStr,
-        cond1: null, cond2: null, matching, nonMatching, combinedTest, poolA, poolB,
+        kind, agg, connective: 'and', isIntegerMode, LIMIT, NMAX, radixP, radixM, radixD, radixDStr,
+        cond1: null, cond2: null, matching, nonMatching, combinedTest, poolA, poolB, poolBoth: matching,
         conditionAttempts: 1, fallbackUsed: false
       };
       if (!poolsViable(ctx)) return null;
@@ -1997,7 +2027,7 @@ function generateL2(rng: ReturnType<typeof makeRng>): Task16Data {
     let nonMatching: number[] = [];
     let condAttempts = 0;
 
-    const L2_NEGATION_PROB = 0.21;
+    const L2_NEGATION_PROB = 0.17;
     const roundThreshold = (raw: number): number => {
       if (LIMIT <= 1000) return Math.round(raw / 10) * 10;
       if (LIMIT <= 5000) return Math.round(raw / 100) * 100;
@@ -2031,12 +2061,27 @@ function generateL2(rng: ReturnType<typeof makeRng>): Task16Data {
       }
     };
 
+    const pickWeightedL2Family = (fams: CondFamily[]): CondFamily => {
+      if (fams.length === 1) return fams[0];
+      let totalWeight = 0;
+      for (const f of fams) {
+        totalWeight += f === 'compare' ? 0.5 : 1;
+      }
+      let r = rng.next() * totalWeight;
+      for (const f of fams) {
+        const w = f === 'compare' ? 0.5 : 1;
+        if (r < w) return f;
+        r -= w;
+      }
+      return fams[fams.length - 1];
+    };
+
     const buildL2Pair = (): [Condition, Condition] => {
       const families: CondFamily[] = isIntegerMode
         ? ['parity', 'divisibility', 'compare']
         : ['parity', 'divisibility', 'compare', 'ends_digit', 'digit_count'];
 
-      const fam1 = rng.pick(families);
+      const fam1 = pickWeightedL2Family(families);
       let c1: Condition;
 
       if (fam1 === 'parity') {
@@ -2084,7 +2129,7 @@ function generateL2(rng: ReturnType<typeof makeRng>): Task16Data {
         return true;
       });
 
-      const fam2 = rng.pick(compatibleFam2);
+      const fam2 = pickWeightedL2Family(compatibleFam2);
       let c2: Condition;
 
       if (fam2 === 'parity') {
@@ -2290,15 +2335,167 @@ function generateL2(rng: ReturnType<typeof makeRng>): Task16Data {
     }
 
     const ctx: CondContext = {
-      kind, agg, isIntegerMode, LIMIT, NMAX, radixP, radixM, radixD, radixDStr,
-      cond1, cond2, matching, nonMatching, combinedTest, poolA, poolB,
+      kind, agg, connective: 'and', isIntegerMode, LIMIT, NMAX, radixP, radixM, radixD, radixDStr,
+      cond1, cond2, matching, nonMatching, combinedTest, poolA, poolB, poolBoth: matching,
       conditionAttempts: condAttempts, fallbackUsed: false
     };
     if (!poolsViable(ctx)) return null;
     return ctx;
   };
 
+  const buildOrTestSuite = (ctx: CondContext): number[][] | null => {
+    const { agg, matching, nonMatching, combinedTest, poolA, poolB, poolBoth } = ctx;
+    const pickA = () => safePick(poolA, rng);
+    const pickB = () => safePick(poolB, rng);
+    const pickNM = () => safePick(nonMatching, rng);
+    const pickM = () => safePick(matching, rng);
+    const pickBoth = () => safePick(poolBoth, rng);
+
+    const a1 = pickA();
+    const b1 = pickB();
+    const nm1 = pickNM();
+    if (a1 === null || b1 === null || nm1 === null) return null;
+
+    // test 1: sample test with A, B, NM (and Both if available)
+    const n1 = rng.int(4, 5);
+    const test1: number[] = [a1, nm1, b1];
+    if (poolBoth.length > 0) {
+      const bt = pickBoth();
+      if (bt !== null) test1.push(bt);
+    }
+    while (test1.length < n1) {
+      const v = rng.pick([true, false]) ? pickM() : pickNM();
+      if (v === null) return null;
+      test1.push(v);
+    }
+
+    // test 2: all matching (mixing poolA, poolB, poolBoth)
+    const n2 = rng.int(6, 8);
+    const a2 = pickA();
+    const b2 = pickB();
+    if (a2 === null || b2 === null) return null;
+    const test2: number[] = [a2, b2];
+    if (poolBoth.length > 0) {
+      const bt2 = pickBoth();
+      if (bt2 !== null) test2.push(bt2);
+    }
+    while (test2.length < n2) {
+      const v = pickM();
+      if (v === null) return null;
+      test2.push(v);
+    }
+
+    // test 3: anti-c2-only and anti-AND test (uses poolA without poolB)
+    const n3 = rng.int(6, 8);
+    const candPoolA = (agg === 'sum' || agg === 'count')
+      ? poolA.filter((x) => Math.abs(x) > 10)
+      : poolA;
+    const keyA = safePick(candPoolA, rng);
+    if (keyA === null) return null;
+    const test3: number[] = [keyA];
+    if (agg === 'max') {
+      const higherNM = nonMatching.filter((x) => x > keyA);
+      const nmTrap = higherNM.length > 0 ? safePick(higherNM, rng) : pickNM();
+      if (nmTrap === null) return null;
+      test3.push(nmTrap);
+      const safeBoth = poolBoth.filter((x) => x < keyA);
+      while (test3.length < n3) {
+        const v = (safeBoth.length > 0 && rng.pick([true, false])) ? safePick(safeBoth, rng) : pickNM();
+        if (v === null) return null;
+        test3.push(v);
+      }
+    } else if (agg === 'min') {
+      const lowerNM = nonMatching.filter((x) => x < keyA);
+      const nmTrap = lowerNM.length > 0 ? safePick(lowerNM, rng) : pickNM();
+      if (nmTrap === null) return null;
+      test3.push(nmTrap);
+      const safeBoth = poolBoth.filter((x) => x > keyA);
+      while (test3.length < n3) {
+        const v = (safeBoth.length > 0 && rng.pick([true, false])) ? safePick(safeBoth, rng) : pickNM();
+        if (v === null) return null;
+        test3.push(v);
+      }
+    } else {
+      while (test3.length < n3) {
+        const v = (poolBoth.length > 0 && rng.pick([true, false, false]))
+          ? pickBoth()
+          : (rng.pick([true, false]) ? safePick(candPoolA, rng) : pickNM());
+        if (v === null) return null;
+        test3.push(v);
+      }
+    }
+
+    // test 4: short test
+    const n4 = rng.int(1, 2);
+    const m4 = poolBoth.length > 0 ? pickBoth() : pickM();
+    if (m4 === null) return null;
+    const test4: number[] = [m4];
+    if (n4 > 1) {
+      const nm4 = pickNM();
+      if (nm4 === null) return null;
+      test4.push(nm4);
+    }
+
+    // test 5: anti-c1-only and anti-AND test (uses poolB without poolA)
+    const n5 = rng.int(6, 8);
+    const candPoolB = (agg === 'sum' || agg === 'count')
+      ? poolB.filter((x) => Math.abs(x) > 10)
+      : poolB;
+    const keyB = safePick(candPoolB, rng);
+    if (keyB === null) return null;
+    const test5: number[] = [keyB];
+    if (agg === 'max') {
+      const higherNM = nonMatching.filter((x) => x > keyB);
+      const nmTrap = higherNM.length > 0 ? safePick(higherNM, rng) : pickNM();
+      if (nmTrap === null) return null;
+      test5.push(nmTrap);
+      const safeBoth = poolBoth.filter((x) => x < keyB);
+      while (test5.length < n5) {
+        const v = (safeBoth.length > 0 && rng.pick([true, false])) ? safePick(safeBoth, rng) : pickNM();
+        if (v === null) return null;
+        test5.push(v);
+      }
+    } else if (agg === 'min') {
+      const lowerNM = nonMatching.filter((x) => x < keyB);
+      const nmTrap = lowerNM.length > 0 ? safePick(lowerNM, rng) : pickNM();
+      if (nmTrap === null) return null;
+      test5.push(nmTrap);
+      const safeBoth = poolBoth.filter((x) => x > keyB);
+      while (test5.length < n5) {
+        const v = (safeBoth.length > 0 && rng.pick([true, false])) ? safePick(safeBoth, rng) : pickNM();
+        if (v === null) return null;
+        test5.push(v);
+      }
+    } else {
+      while (test5.length < n5) {
+        const v = (poolBoth.length > 0 && rng.pick([true, false, false]))
+          ? pickBoth()
+          : (rng.pick([true, false]) ? safePick(candPoolB, rng) : pickNM());
+        if (v === null) return null;
+        test5.push(v);
+      }
+    }
+
+    const suite = [
+      rng.shuffle(test1),
+      rng.shuffle(test2),
+      rng.shuffle(test3),
+      test4,
+      rng.shuffle(test5),
+    ];
+
+    if (agg === 'max' || agg === 'min') {
+      for (const tc of suite) {
+        if (tc.filter(combinedTest).length === 0) return null;
+      }
+    }
+    return suite;
+  };
+
   const buildTestSuite = (ctx: CondContext): number[][] | null => {
+    if (ctx.connective === 'or') {
+      return buildOrTestSuite(ctx);
+    }
     const { kind, agg, isIntegerMode, LIMIT, matching, nonMatching, combinedTest, poolA, poolB } = ctx;
 
     const matchingNeg = matching.filter((x) => x < 0);
@@ -2603,12 +2800,265 @@ function generateL2(rng: ReturnType<typeof makeRng>): Task16Data {
     }
   }
 
+  const buildOrConditions = (
+    kind: 'for' | 'while',
+    agg: 'sum' | 'count' | 'max' | 'min',
+    LIMIT: number,
+    NMAX: number
+  ): CondContext | null => {
+    const roundThreshold = (raw: number): number => {
+      if (LIMIT <= 1000) return Math.round(raw / 10) * 10;
+      if (LIMIT <= 5000) return Math.round(raw / 100) * 100;
+      return Math.round(raw / 1000) * 1000;
+    };
+
+    const pickCompareCond = (allowedSubs?: ('gt' | 'lt' | 'gte' | 'lte')[]): Condition => {
+      const defaultSubs: ('gt' | 'lt' | 'gte' | 'lte')[] =
+        agg === 'min' ? ['gte', 'gt'] : agg === 'max' ? ['lte', 'lt'] : ['gt', 'lt', 'gte', 'lte'];
+      const sub = rng.pick(allowedSubs ?? defaultSubs);
+      const halfLimit = Math.floor(LIMIT * 0.5);
+      const minX = Math.max(10, Math.floor(LIMIT * 0.1));
+      const raw = rng.int(minX, halfLimit);
+      let X = roundThreshold(raw);
+      X = Math.max(minX, Math.min(halfLimit, X));
+      return makeCompareCondition(sub, X);
+    };
+
+    const pickWeightedL2Family = (fams: CondFamily[]): CondFamily => {
+      if (fams.length === 1) return fams[0];
+      let totalWeight = 0;
+      for (const f of fams) {
+        totalWeight += f === 'compare' ? 0.5 : 1;
+      }
+      let r = rng.next() * totalWeight;
+      for (const f of fams) {
+        const w = f === 'compare' ? 0.5 : 1;
+        if (r < w) return f;
+        r -= w;
+      }
+      return fams[fams.length - 1];
+    };
+
+    const buildL2OrPair = (): { c1: Condition; c2: Condition; orKind: 'diff_families' | 'div_div' | 'compare_range' } => {
+      const orRoll = rng.next();
+      if (orRoll < 0.12) {
+        const k1 = rng.int(3, 9);
+        const coprimeKs = [3, 4, 5, 6, 7, 8, 9].filter((k) => k !== k1 && gcdInt(k1, k) === 1);
+        const k2 = rng.pick(coprimeKs);
+        return {
+          c1: makeDivisibilityCondition(k1, false),
+          c2: makeDivisibilityCondition(k2, false),
+          orKind: 'div_div'
+        };
+      }
+      if (orRoll < 0.26) {
+        const minGap = Math.max(100, Math.floor(LIMIT * 0.1));
+        for (let t = 0; t < 30; t++) {
+          const candA = pickCompareCond(['lt']);
+          const candB = pickCompareCond(['gt']);
+          if ((candB.compareX ?? 0) - (candA.compareX ?? 0) >= minGap) {
+            return { c1: candA, c2: candB, orKind: 'compare_range' };
+          }
+        }
+        const minX = roundThreshold(Math.max(10, Math.floor(LIMIT * 0.1)));
+        const maxX = roundThreshold(Math.floor(LIMIT * 0.5));
+        return {
+          c1: makeCompareCondition('lt', Math.max(10, minX)),
+          c2: makeCompareCondition('gt', Math.max(minX + minGap, maxX)),
+          orKind: 'compare_range'
+        };
+      }
+
+      const families: CondFamily[] = ['parity', 'divisibility', 'compare', 'ends_digit', 'digit_count'];
+      const fam1 = pickWeightedL2Family(families);
+      let c1: Condition;
+
+      if (fam1 === 'parity') {
+        c1 = makeConditionForFamily('parity', rng, LIMIT, false, agg);
+      } else if (fam1 === 'divisibility') {
+        c1 = makeDivisibilityCondition(rng.int(3, 9), false);
+      } else if (fam1 === 'compare') {
+        c1 = pickCompareCond();
+      } else if (fam1 === 'ends_digit') {
+        c1 = makeEndsDigitCondition(rng.int(0, 9), false);
+      } else {
+        c1 = makeDigitCountCondition(rng.pick(['two_digit', 'three_digit'] as const));
+      }
+
+      const compatibleFam2 = families.filter((f2) => {
+        if (f2 === fam1) return false;
+        if (f2 === 'parity') {
+          if (c1.family === 'divisibility' && c1.divK! % 2 === 0) return false;
+          if (c1.family === 'ends_digit') return false;
+          return true;
+        }
+        if (f2 === 'ends_digit') {
+          if (c1.family === 'parity') return false;
+          if (c1.family === 'divisibility' && c1.divK === 5) return false;
+          return true;
+        }
+        if (f2 === 'digit_count') {
+          if (c1.family === 'compare') {
+            const xVal = c1.compareX ?? 0;
+            return xVal >= 200 && xVal <= 800;
+          }
+          return true;
+        }
+        if (f2 === 'compare') {
+          if (c1.family === 'digit_count' && c1.digitSub === 'two_digit') return false;
+          return true;
+        }
+        return true;
+      });
+
+      const fam2 = pickWeightedL2Family(compatibleFam2);
+      let c2: Condition;
+
+      if (fam2 === 'parity') {
+        c2 = makeConditionForFamily('parity', rng, LIMIT, false, agg);
+      } else if (fam2 === 'divisibility') {
+        const allKs = [3, 4, 5, 6, 7, 8, 9];
+        let validKs = allKs;
+        if (c1.family === 'parity') {
+          validKs = [3, 5, 7, 9];
+        } else if (c1.family === 'ends_digit') {
+          const d = c1.endDigit!;
+          validKs = allKs.filter((k) => k !== 5 && d % gcdInt(k, 10) === 0);
+        }
+        c2 = makeDivisibilityCondition(rng.pick(validKs), false);
+      } else if (fam2 === 'ends_digit') {
+        let validDs = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
+        if (c1.family === 'divisibility') {
+          const g = gcdInt(c1.divK!, 10);
+          validDs = validDs.filter((d) => d % g === 0);
+        }
+        c2 = makeEndsDigitCondition(rng.pick(validDs), false);
+      } else if (fam2 === 'digit_count') {
+        const validSubs: ('two_digit' | 'three_digit')[] =
+          c1.family === 'compare' ? ['three_digit'] : ['two_digit', 'three_digit'];
+        c2 = makeDigitCountCondition(rng.pick(validSubs));
+      } else {
+        if (c1.family === 'digit_count') {
+          const sub = rng.pick(['gt', 'lt', 'gte', 'lte'] as const);
+          const X = rng.pick([200, 300, 400, 500, 600, 700, 800]);
+          c2 = makeCompareCondition(sub, X);
+        } else {
+          c2 = pickCompareCond();
+        }
+      }
+
+      return { c1, c2, orKind: 'diff_families' };
+    };
+
+    let cond1: Condition | null = null;
+    let cond2: Condition | null = null;
+    let orPairKind: 'diff_families' | 'div_div' | 'compare_range' = 'diff_families';
+    let matching: number[] = [];
+    let nonMatching: number[] = [];
+    let condAttempts = 0;
+
+    for (let attempt = 0; attempt < 20; attempt++) {
+      condAttempts = attempt + 1;
+      const { c1, c2, orKind } = buildL2OrPair();
+
+      let c1Count = 0;
+      let c2Count = 0;
+      let bothCount = 0;
+      let eitherCount = 0;
+      const mList: number[] = [];
+      const nmList: number[] = [];
+
+      for (let x = 1; x <= LIMIT; x++) {
+        const t1 = c1.test(x);
+        const t2 = c2.test(x);
+        if (t1) c1Count++;
+        if (t2) c2Count++;
+        if (t1 && t2) bothCount++;
+        if (t1 || t2) {
+          eitherCount++;
+          mList.push(x);
+        } else {
+          nmList.push(x);
+        }
+      }
+
+      if (eitherCount === c1Count || eitherCount === c2Count) continue;
+      if (orKind !== 'compare_range' && bothCount === 0) continue;
+
+      if (mList.length >= 30 && nmList.length >= 10) {
+        cond1 = c1;
+        cond2 = c2;
+        orPairKind = orKind;
+        matching = mList;
+        nonMatching = nmList;
+        break;
+      }
+    }
+
+    if (!cond1 || !cond2 || matching.length < 30) {
+      cond1 = makeDivisibilityCondition(3, false);
+      cond2 = makeDivisibilityCondition(5, false);
+      orPairKind = 'div_div';
+      matching = [];
+      nonMatching = [];
+      for (let x = 1; x <= LIMIT; x++) {
+        if (cond1.test(x) || cond2.test(x)) matching.push(x);
+        else nonMatching.push(x);
+      }
+    }
+
+    const combinedTest = (x: number) => cond1!.test(x) || cond2!.test(x);
+    const poolA: number[] = [];
+    const poolB: number[] = [];
+    const poolBoth: number[] = [];
+    for (let x = 1; x <= LIMIT; x++) {
+      const t1 = cond1!.test(x);
+      const t2 = cond2!.test(x);
+      if (t1 && !t2) poolA.push(x);
+      else if (!t1 && t2) poolB.push(x);
+      else if (t1 && t2) poolBoth.push(x);
+    }
+
+    const ctx: CondContext = {
+      kind, agg, connective: 'or', orPairKind, isIntegerMode: false, LIMIT, NMAX,
+      radixP: 8, radixM: 2, radixD: 0, radixDStr: '0',
+      cond1, cond2, matching, nonMatching, combinedTest, poolA, poolB, poolBoth,
+      conditionAttempts: condAttempts, fallbackUsed: false
+    };
+    if (!poolsViable(ctx)) return null;
+    return ctx;
+  };
+
+  // Separate rng roll after the existing path completes so AND/radix/integer RNG paths are untouched
+  if (finalCtx && finalSuite && !anyFallbackUsed && finalCtx.kind !== 'radix' && !finalCtx.isIntegerMode) {
+    if (rng.next() < L2_OR_PROB) {
+      for (let orOuter = 0; orOuter < 5; orOuter++) {
+        const orCtx = buildOrConditions(finalCtx.kind, finalCtx.agg, finalCtx.LIMIT, finalCtx.NMAX);
+        if (!orCtx) continue;
+        totalCondAttempts += orCtx.conditionAttempts ?? 1;
+        let foundOrSuite: number[][] | null = null;
+        for (let testAttempt = 0; testAttempt < 10; testAttempt++) {
+          const suite = buildOrTestSuite(orCtx);
+          if (!suite) continue;
+          if (!checkSignificance(suite, orCtx)) continue;
+          foundOrSuite = suite;
+          break;
+        }
+        if (foundOrSuite) {
+          finalCtx = orCtx;
+          finalSuite = foundOrSuite;
+          break;
+        }
+      }
+    }
+  }
+
   // Safety net if finalSuite is still null
   if (!finalSuite || !finalCtx) {
     throw new Error('Failed to generate valid test suite for Task 16 L2');
   }
 
-  const { kind, agg, isIntegerMode, LIMIT, NMAX, radixP, radixM, radixD, radixDStr, cond1, cond2 } = finalCtx;
+  const { kind, agg, connective, orPairKind, isIntegerMode, LIMIT, NMAX, radixP, radixM, radixD, radixDStr, cond1, cond2 } = finalCtx;
 
   const tests = finalSuite.map((nums) => {
     let inputStr = '';
@@ -2652,17 +3102,19 @@ function generateL2(rng: ReturnType<typeof makeRng>): Task16Data {
   const p4 = `Программа должна напечатать одно число — ${aggOut}` +
     ((agg === 'max' || agg === 'min') ? ' (гарантируется, что хотя бы одно такое число в последовательности есть)' : '') + '.';
 
+  const connWord = connective === 'or' ? 'или' : 'и';
+
   if (kind === 'for') {
     const condRelStr = (agg === 'count' || agg === 'sum')
-      ? `которые ${cond1!.textPlural} и ${cond2!.textPlural}`
-      : `которое ${cond1!.textSingular} и ${cond2!.textSingular}`;
+      ? `которые ${cond1!.textPlural} ${connWord} ${cond2!.textPlural}`
+      : `которое ${cond1!.textSingular} ${connWord} ${cond2!.textSingular}`;
     const limStr = isIntegerMode ? `по модулю не превышающих ${LIMIT}` : `не превышающих ${LIMIT}`;
     p1 = `Напишите программу, которая определяет ${aggMain} последовательности ${seqTypeStr} чисел, ${condRelStr}.`;
     p2 = `Программа получает на вход число N (1 ≤ N ≤ ${NMAX}), а затем N ${seqTypeStr} чисел, ${limStr}, каждое с новой строки.`;
   } else if (kind === 'while') {
     const condRelStr = (agg === 'count' || agg === 'sum')
-      ? `которые ${cond1!.textPlural} и ${cond2!.textPlural}`
-      : `которое ${cond1!.textSingular} и ${cond2!.textSingular}`;
+      ? `которые ${cond1!.textPlural} ${connWord} ${cond2!.textPlural}`
+      : `которое ${cond1!.textSingular} ${connWord} ${cond2!.textSingular}`;
     const limStr = isIntegerMode ? `по модулю не превышающие ${LIMIT}` : `не превышающие ${LIMIT}`;
     p1 = `Напишите программу, которая определяет ${aggMain} последовательности ${seqTypeStr} чисел, ${condRelStr}.`;
     p2 = `Программа получает на вход ${seqTypeAcc} числа, ${limStr}. Количество введённых чисел неизвестно, но не превышает ${NMAX}. Последовательность чисел заканчивается числом 0 (0 — признак окончания ввода, не входит в последовательность).`;
@@ -2687,6 +3139,13 @@ function generateL2(rng: ReturnType<typeof makeRng>): Task16Data {
     pyCond = `${minVal} <= x <= ${maxVal} and x % ${radixP} == ${radixD}`;
     pasCond = `(x >= ${minVal}) and (x <= ${maxVal}) and (x mod ${radixP} = ${radixD})`;
     cppCond = `x >= ${minVal} && x <= ${maxVal} && x % ${radixP} == ${radixD}`;
+  } else if (connective === 'or') {
+    const pyOp = (c: Condition) => (c.family === 'digit_count' ? `(${c.py})` : c.py);
+    const pyOr = `${pyOp(cond1!)} or ${pyOp(cond2!)}`;
+    pyCond = (agg === 'max' || agg === 'min') ? `(${pyOr})` : pyOr;
+    pasCond = `(${cond1!.pas}) or (${cond2!.pas})`;
+    const cppOr = `(${cond1!.cpp}) || (${cond2!.cpp})`;
+    cppCond = (agg === 'max' || agg === 'min') ? `(${cppOr})` : cppOr;
   } else {
     pyCond = `${cond1!.py} and ${cond2!.py}`;
     pasCond = `(${cond1!.pas}) and (${cond2!.pas})`;
@@ -2817,16 +3276,19 @@ function generateL2(rng: ReturnType<typeof makeRng>): Task16Data {
     const minVal = Math.pow(radixP, radixM - 1);
     const maxVal = Math.pow(radixP, radixM) - 1;
     hint += `Разрядность числа в системе счисления с основанием ${radixP} проверяется сравнением с границами диапазона от ${minVal} до ${maxVal}, а последняя цифра — остатком от деления на ${radixP}. `;
+  } else if (connective === 'or') {
+    hint += `Условия объединяются внутри цикла с помощью логической связки «ИЛИ» (достаточно выполнения хотя бы одного из них). `;
   } else {
     hint += `Оба условия проверяются одновременно внутри цикла с помощью логической связки «И». `;
   }
 
   const initDisplay = formatNum(Number(pyInit));
+  const condMatchDesc = connective === 'or' ? 'при выполнении хотя бы одного из условий' : 'при выполнении условий';
 
   if (agg === 'count') {
-    hint += `Переменная-счётчик перед началом цикла инициализируется нулём и увеличивается на единицу при выполнении условий.`;
+    hint += `Переменная-счётчик перед началом цикла инициализируется нулём и увеличивается на единицу ${condMatchDesc}.`;
   } else if (agg === 'sum') {
-    hint += `Переменная для накопления суммы перед началом цикла инициализируется нулём и увеличивается на величину текущего числа при выполнении условий.`;
+    hint += `Переменная для накопления суммы перед началом цикла инициализируется нулём и увеличивается на величину текущего числа ${condMatchDesc}.`;
   } else if (agg === 'max') {
     if (isIntegerMode) {
       hint += `Переменная для поиска максимума инициализируется числом ${initDisplay} (значение меньше любого возможного элемента), так как все числа по модулю не превышают ${LIMIT}, и любое введённое число гарантированно превысит стартовое значение.`;
@@ -2869,6 +3331,8 @@ function generateL2(rng: ReturnType<typeof makeRng>): Task16Data {
       ? `оканчивается ли ${radixSystemStr} запись на 0, то есть равен ли нулю остаток от деления на ${radixP}`
       : `оканчивается ли ${radixSystemStr} запись на ${radixDStr}, то есть равен ли остаток от деления на ${radixP} цифре ${radixDStr}`;
     step3 = `3. Внутри цикла проверить, является ли число подходящей разрядности (${digitExpl}) и ${remainderExpl}.`;
+  } else if (connective === 'or') {
+    step3 = '3. Внутри цикла проверить выполнение хотя бы одного из двух заданных условий (связка «ИЛИ»).';
   } else {
     step3 = '3. Внутри цикла проверить одновременное выполнение обоих заданных условий.';
   }
@@ -2879,10 +3343,14 @@ function generateL2(rng: ReturnType<typeof makeRng>): Task16Data {
     agg === 'max' ? 'обновить максимум при превышении' :
     'обновить минимум при меньшем значении';
 
+  const step4CondPrefix = connective === 'or'
+    ? 'Если выполнено хотя бы одно из условий'
+    : 'Если условие выполняется';
+
   if (kind === 'for') {
-    step4 = `4. Если условие выполняется, ${actionStr}.`;
+    step4 = `4. ${step4CondPrefix}, ${actionStr}.`;
   } else {
-    step4 = `4. Если условие выполняется, ${actionStr}, после чего считать следующее число в конце тела цикла.`;
+    step4 = `4. ${step4CondPrefix}, ${actionStr}, после чего считать следующее число в конце тела цикла.`;
   }
 
   let typError = '';
@@ -2903,6 +3371,15 @@ function generateL2(rng: ReturnType<typeof makeRng>): Task16Data {
       typError = 'Типичная ошибка: поиск экстремума среди всех введённых чисел с проверкой условия только при выводе результата.';
     } else {
       typError = 'Типичная ошибка: объявление переменной-накопителя внутри тела цикла, из-за чего её значение сбрасывается на каждой итерации.';
+    }
+  }
+
+  if (connective === 'or') {
+    if (agg === 'sum' || agg === 'count') {
+      typError += ' Также часта ошибка — два отдельных if вместо одного условия с «или»: число, подходящее под оба условия, будет учтено дважды.';
+    } else {
+      const cmpExpr = agg === 'max' ? 'x > mx' : 'x < mn';
+      typError += ` Также часта ошибка — отсутствие скобок вокруг условия с «или» перед проверкой ${cmpExpr}, так как у and приоритет выше, чем у or.`;
     }
   }
 
@@ -2940,6 +3417,8 @@ function generateL2(rng: ReturnType<typeof makeRng>): Task16Data {
       totalConditionAttempts: totalCondAttempts,
       fallbackUsed: anyFallbackUsed || Boolean(finalCtx.fallbackUsed),
       isIntegerMode,
+      connective,
+      ...(orPairKind ? { orPairKind } : {}),
     }
   };
 }

@@ -1,0 +1,332 @@
+// @vitest-environment node
+import { spawnSync } from 'node:child_process';
+import { describe, it, expect } from 'vitest';
+import { task16, Task16Data } from '../task16';
+import { hashSeed, makeRng } from '../../utils/rng';
+
+function hasPython3(): boolean {
+  const res = spawnSync('python3', ['--version'], { encoding: 'utf8' });
+  return res.status === 0;
+}
+
+function parseTestNumbers(kind: Task16Data['kind'], input: string): number[] {
+  const lines = input.trim().split('\n').map((s) => Number(s.trim()));
+  if (kind === 'for') {
+    const n = lines[0];
+    return lines.slice(1, 1 + n);
+  }
+  const zeroIdx = lines.indexOf(0);
+  return zeroIdx === -1 ? lines : lines.slice(0, zeroIdx);
+}
+
+function parseConditionPredicateFromClause(clause: string): (x: number) => boolean {
+  const c = clause.trim();
+  if (c === 'чётны' || c === 'чётно') return (x) => x % 2 === 0;
+  if (c === 'нечётны' || c === 'нечётно') return (x) => x % 2 !== 0;
+  if (c === 'являются двузначными' || c === 'является двузначным') return (x) => x >= 10 && x <= 99;
+  if (c === 'являются трёхзначными' || c === 'является трёхзначным') return (x) => x >= 100 && x <= 999;
+
+  let m = c.match(/^(не )?кратн(?:ы|о) (\d+)$/);
+  if (m) {
+    const neg = Boolean(m[1]);
+    const k = Number(m[2]);
+    return (x) => (neg ? x % k !== 0 : x % k === 0);
+  }
+
+  m = c.match(/^(не )?оканчива(?:ются|ется) на цифру (\d)$/);
+  if (m) {
+    const neg = Boolean(m[1]);
+    const d = Number(m[2]);
+    return (x) => (neg ? Math.abs(x) % 10 !== d : Math.abs(x) % 10 === d);
+  }
+
+  m = c.match(/^строго больше (−?\d+)$/);
+  if (m) {
+    const val = Number(m[1].replace('−', '-'));
+    return (x) => x > val;
+  }
+
+  m = c.match(/^строго меньше (−?\d+)$/);
+  if (m) {
+    const val = Number(m[1].replace('−', '-'));
+    return (x) => x < val;
+  }
+
+  m = c.match(/^не меньше (−?\d+)$/);
+  if (m) {
+    const val = Number(m[1].replace('−', '-'));
+    return (x) => x >= val;
+  }
+
+  m = c.match(/^не превыша(?:ют|ет) (−?\d+)$/);
+  if (m) {
+    const val = Number(m[1].replace('−', '-'));
+    return (x) => x <= val;
+  }
+
+  throw new Error(`Unsupported condition clause in statement: "${clause}"`);
+}
+
+function parseNonRadixConditionsFromStatement(statement: string): [(x: number) => boolean, (x: number) => boolean, 'and' | 'or'] {
+  const firstPara = statement.split('\n\n')[0];
+  const m = firstPara.match(/(?:которые|которое)\s+(.+?)\s+(и|или)\s+(.+?)\.$/);
+  if (!m) {
+    throw new Error(`Could not extract two conditions from statement: "${firstPara}"`);
+  }
+  return [
+    parseConditionPredicateFromClause(m[1]),
+    parseConditionPredicateFromClause(m[3]),
+    m[2] === 'или' ? 'or' : 'and',
+  ];
+}
+
+function parseRadixPredicateFromStatement(statement: string): (x: number) => boolean {
+  const firstPara = statement.split('\n\n')[0];
+  const m = firstPara.match(/в (восьмеричной|шестнадцатеричной) системе счисления (двузначна|трёхзначна) и оканчивается на цифру ([0-9A-F])\./);
+  if (!m) {
+    throw new Error(`Could not parse radix statement: "${firstPara}"`);
+  }
+  const p = m[1] === 'восьмеричной' ? 8 : 16;
+  const digits = m[2] === 'двузначна' ? 2 : 3;
+  const d = parseInt(m[3], p);
+  const minVal = Math.pow(p, digits - 1);
+  const maxVal = Math.pow(p, digits) - 1;
+  return (x) => x >= minVal && x <= maxVal && x % p === d;
+}
+
+function evaluateAggregation(
+  agg: NonNullable<Task16Data['aggregation']>,
+  matched: number[],
+  fallbackEmpty = NaN
+): number {
+  if (agg === 'sum') return matched.reduce((a, b) => a + b, 0);
+  if (agg === 'count') return matched.length;
+  if (matched.length === 0) return fallbackEmpty;
+  if (agg === 'max') return Math.max(...matched);
+  return Math.min(...matched);
+}
+
+describe('Task 16 Level 2 generator & solver invariants', () => {
+  const SEEDS_COUNT = 300;
+  const generated: Task16Data[] = [];
+  for (let i = 1; i <= SEEDS_COUNT; i++) {
+    const rng = makeRng(hashSeed(`task16-l2-vitest-${i}`));
+    generated.push(task16.generate(2, rng) as Task16Data);
+  }
+
+  it('produces valid structure, statement-expected consistency, and non-redundant conditions across 300 L2 seeds', () => {
+    const seenFamilies = new Set<string>();
+    const seenK = new Set<number>();
+    const seenD = new Set<number>();
+    let andNonRadixCount = 0;
+    let negatedTasks = 0;
+    let fallbackCount = 0;
+
+    for (const d of generated) {
+      expect(d.kind).toBeDefined();
+      expect(['for', 'while', 'radix']).toContain(d.kind);
+      expect(['sum', 'count', 'max', 'min']).toContain(d.aggregation);
+      expect(d.tests).toHaveLength(5);
+      expect(d.sampleInput).toBe(d.tests[0].input);
+      expect(d.sampleOutput).toBe(d.tests[0].expected);
+      expect(d.meta).toBeDefined();
+
+      if (d.meta?.fallbackUsed) fallbackCount++;
+
+      if (d.kind === 'radix') {
+        const pred = parseRadixPredicateFromStatement(d.statement);
+        for (const tc of d.tests) {
+          const nums = parseTestNumbers(d.kind, tc.input);
+          const matched = nums.filter(pred);
+          if (d.aggregation === 'max' || d.aggregation === 'min') {
+            expect(matched.length).toBeGreaterThan(0);
+          }
+          expect(String(evaluateAggregation(d.aggregation!, matched))).toBe(tc.expected);
+        }
+        continue;
+      }
+
+      const meta = d.meta!;
+      const connective = meta.connective ?? 'and';
+      expect(meta.families).toHaveLength(2);
+      if (connective === 'and') {
+        andNonRadixCount++;
+        expect(meta.families[0]).not.toBe(meta.families[1]);
+      } else {
+        expect(meta.isIntegerMode).toBe(false);
+        expect(meta.negatedFlags?.some(Boolean)).toBe(false);
+        if (meta.orPairKind === 'div_div') {
+          expect(meta.families).toEqual(['divisibility', 'divisibility']);
+        } else if (meta.orPairKind === 'compare_range') {
+          expect(meta.families).toEqual(['compare', 'compare']);
+        } else {
+          expect(meta.families[0]).not.toBe(meta.families[1]);
+        }
+      }
+
+      for (const fam of meta.families) seenFamilies.add(fam);
+      for (const kv of meta.kValues ?? []) seenK.add(kv);
+      for (const dv of meta.dValues ?? []) seenD.add(dv);
+
+      const negFlags = meta.negatedFlags ?? [];
+      expect(negFlags.filter(Boolean).length).toBeLessThanOrEqual(1);
+      if (negFlags.some(Boolean)) {
+        negatedTasks++;
+        negFlags.forEach((isNeg, idx) => {
+          if (isNeg) {
+            expect(['divisibility', 'ends_digit']).toContain(meta.families[idx]);
+          }
+        });
+      }
+
+      if (meta.isIntegerMode) {
+        expect(d.statement).toContain('целых');
+        for (const fam of meta.families) {
+          expect(['parity', 'divisibility', 'compare']).toContain(fam);
+        }
+        // Integer-mode safety across Python/Pascal/C++
+        expect(d.solutionCode.python).not.toContain('x % 2 == 1');
+        expect(d.solutionCode.pascal).not.toContain('x mod 2 = 1');
+        expect(d.solutionCode.cpp).not.toContain('x % 2 == 1');
+        expect(d.solutionCode.python).not.toContain('% 10');
+        expect(d.solutionCode.pascal).not.toContain('mod 10');
+        expect(d.solutionCode.cpp).not.toContain('% 10');
+      } else {
+        expect(d.statement).toContain('натуральных');
+      }
+
+      const [pred1, pred2, stmtConnective] = parseNonRadixConditionsFromStatement(d.statement);
+      expect(stmtConnective).toBe(connective);
+
+      const combinedPred = connective === 'or'
+        ? (x: number) => pred1(x) || pred2(x)
+        : (x: number) => pred1(x) && pred2(x);
+      const andPred = (x: number) => pred1(x) && pred2(x);
+
+      const outputsCombined: number[] = [];
+      const outputsOnly1: number[] = [];
+      const outputsOnly2: number[] = [];
+      const outputsAndOnly: number[] = [];
+
+      for (const tc of d.tests) {
+        const nums = parseTestNumbers(d.kind, tc.input);
+        const matched = nums.filter(combinedPred);
+        if (d.aggregation === 'max' || d.aggregation === 'min') {
+          expect(matched.length).toBeGreaterThan(0);
+        }
+        const expectedNum = evaluateAggregation(d.aggregation!, matched);
+        expect(String(expectedNum)).toBe(tc.expected);
+
+        outputsCombined.push(expectedNum);
+        outputsOnly1.push(evaluateAggregation(d.aggregation!, nums.filter(pred1)));
+        outputsOnly2.push(evaluateAggregation(d.aggregation!, nums.filter(pred2)));
+        outputsAndOnly.push(evaluateAggregation(d.aggregation!, nums.filter(andPred)));
+      }
+
+      const cond1Redundant = outputsOnly1.every((v, idx) => v === outputsCombined[idx]);
+      const cond2Redundant = outputsOnly2.every((v, idx) => v === outputsCombined[idx]);
+      expect(cond1Redundant).toBe(false);
+      expect(cond2Redundant).toBe(false);
+      if (connective === 'or') {
+        const andRedundant = outputsAndOnly.every((v, idx) => v === outputsCombined[idx]);
+        expect(andRedundant).toBe(false);
+      }
+    }
+
+    expect(fallbackCount).toBe(0);
+    expect([...seenFamilies].sort()).toEqual(['compare', 'digit_count', 'divisibility', 'ends_digit', 'parity']);
+    expect([...seenK].sort((a, b) => a - b)).toEqual([3, 4, 5, 6, 7, 8, 9]);
+    expect([...seenD].sort((a, b) => a - b)).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    expect(negatedTasks / andNonRadixCount).toBeGreaterThan(0.1);
+    expect(negatedTasks / andNonRadixCount).toBeLessThan(0.35);
+  });
+
+  const pyAvailable = hasPython3();
+  it.skipIf(!pyAvailable)('executes generated Python 3 solutions against all 5 tests on 30 diverse L2 examples', () => {
+    const selected: Task16Data[] = [];
+    const pickWhere = (pred: (d: Task16Data) => boolean, maxToAdd = 3) => {
+      let added = 0;
+      for (const d of generated) {
+        if (added >= maxToAdd) break;
+        if (selected.includes(d)) continue;
+        if (pred(d)) {
+          selected.push(d);
+          added++;
+        }
+      }
+    };
+
+    pickWhere((d) => d.meta?.connective === 'or' && d.meta?.orPairKind === 'div_div', 2);
+    pickWhere((d) => d.meta?.connective === 'or' && d.meta?.orPairKind === 'compare_range', 2);
+    pickWhere((d) => d.meta?.connective === 'or', 4);
+    pickWhere((d) => Boolean(d.meta?.negatedFlags?.some(Boolean)) && Boolean(d.meta?.families?.includes('divisibility')), 3);
+    pickWhere((d) => Boolean(d.meta?.negatedFlags?.some(Boolean)) && Boolean(d.meta?.families?.includes('ends_digit')), 3);
+    pickWhere((d) => Boolean(d.meta?.isIntegerMode) && d.aggregation === 'max', 3);
+    pickWhere((d) => Boolean(d.meta?.isIntegerMode) && d.aggregation === 'min', 3);
+    pickWhere((d) => Boolean(d.meta?.isIntegerMode) && (d.aggregation === 'sum' || d.aggregation === 'count'), 3);
+    pickWhere((d) => d.kind === 'radix', 2);
+    pickWhere((d) => Boolean(d.meta?.families?.includes('digit_count')), 3);
+    pickWhere((d) => Boolean(d.meta?.families?.includes('ends_digit')) && !d.meta?.negatedFlags?.some(Boolean), 2);
+    for (const d of generated) {
+      if (selected.length >= 30) break;
+      if (!selected.includes(d)) selected.push(d);
+    }
+
+    expect(selected).toHaveLength(30);
+
+    const pyRunnerHarness = [
+      'import contextlib, io, json, sys',
+      'compiled = compile(sys.argv[1], "<task16>", "exec")',
+      'cases = json.loads(sys.argv[2])',
+      'outputs = []',
+      'orig_stdin = sys.stdin',
+      'try:',
+      '    for inp in cases:',
+      '        sys.stdin = io.StringIO(inp + "\\n")',
+      '        buf = io.StringIO()',
+      '        with contextlib.redirect_stdout(buf):',
+      '            exec(compiled, {})',
+      '        outputs.append(buf.getvalue().strip())',
+      'finally:',
+      '    sys.stdin = orig_stdin',
+      'print(json.dumps(outputs))',
+    ].join('\n');
+
+    for (const task of selected) {
+      const inputsJson = JSON.stringify(task.tests.map((tc) => tc.input));
+      const res = spawnSync('python3', ['-c', pyRunnerHarness, task.solutionCode.python, inputsJson], {
+        encoding: 'utf8',
+        timeout: 30000,
+      });
+      expect(res.error).toBeUndefined();
+      expect(res.status).toBe(0);
+      const outputs = JSON.parse(res.stdout) as string[];
+      expect(outputs).toHaveLength(task.tests.length);
+      task.tests.forEach((tc, idx) => {
+        expect(outputs[idx]).toBe(tc.expected);
+      });
+    }
+  }, 180000);
+
+  it('keeps L2 OR share within expected bounds and forbids OR in integer mode across 200 L2 seeds', () => {
+    const L2_COUNT = 200;
+    let orCount = 0;
+
+    for (let i = 1; i <= L2_COUNT; i++) {
+      const rng = makeRng(hashSeed(`task16-l2-or-share-${i}`));
+      const d = task16.generate(2, rng) as Task16Data;
+      if (d.meta?.isIntegerMode) {
+        expect(d.meta.connective).not.toBe('or');
+      }
+      if (d.meta?.connective === 'or') {
+        expect(d.kind).not.toBe('radix');
+        expect(d.meta.isIntegerMode).toBe(false);
+        orCount++;
+      }
+    }
+
+    const orShare = orCount / L2_COUNT;
+    expect(orShare).toBeGreaterThanOrEqual(0.12);
+    expect(orShare).toBeLessThanOrEqual(0.3);
+  });
+});
