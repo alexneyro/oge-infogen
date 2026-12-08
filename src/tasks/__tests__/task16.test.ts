@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { spawnSync } from 'node:child_process';
 import { describe, it, expect } from 'vitest';
-import { task16, Task16Data } from '../task16';
+import { task16, Task16Data, pickTrialRunCase } from '../task16';
 import { hashSeed, makeRng } from '../../utils/rng';
 
 function hasPython3(): boolean {
@@ -707,6 +707,44 @@ describe('Task 16 Level 3 compound condition structural invariants', () => {
         expect(hasAlt).toBe(false);
       }
     }
+  }, 30000);
+  it('uses sampleInput/sampleOutput for trial run across 300 seeds per level and falls back to tests[0] when empty', () => {
+    for (let i = 1; i <= 300; i++) {
+      const d1 = task16.generate(1, makeRng(hashSeed(`stage3b-l1-${i}`))) as Task16Data;
+      const tc1 = pickTrialRunCase(d1);
+      expect(tc1).toEqual({ input: d1.sampleInput, expected: d1.sampleOutput });
+      expect(tc1).toEqual({ input: d1.tests[0].input, expected: d1.tests[0].expected });
+    }
+
+    let l2MatchTests0 = 0;
+    for (let i = 1; i <= 300; i++) {
+      const d2 = task16.generate(2, makeRng(hashSeed(`st3-${i}`))) as Task16Data;
+      const tc2 = pickTrialRunCase(d2);
+      expect(tc2).toEqual({ input: d2.sampleInput, expected: d2.sampleOutput });
+      if (tc2.input === d2.tests[0].input && tc2.expected === d2.tests[0].expected) {
+        l2MatchTests0++;
+      }
+    }
+    expect(l2MatchTests0).toBe(300);
+
+    let l3DiffTests0 = 0;
+    for (let i = 0; i < 300; i++) {
+      const d3 = task16.generate(3, makeRng(hashSeed(`st4-3-${i}`))) as Task16Data;
+      const tc3 = pickTrialRunCase(d3);
+      expect(tc3).toEqual({ input: d3.sampleInput, expected: d3.sampleOutput });
+      if (tc3.input !== d3.tests[0].input) {
+        l3DiffTests0++;
+      }
+    }
+    expect(l3DiffTests0).toBeGreaterThan(0);
+
+    const sampleD3 = task16.generate(3, makeRng(hashSeed('st4-3-1'))) as Task16Data;
+    expect(
+      pickTrialRunCase({ ...sampleD3, sampleInput: '', sampleOutput: sampleD3.sampleOutput })
+    ).toEqual({ input: sampleD3.tests[0].input, expected: sampleD3.tests[0].expected });
+    expect(
+      pickTrialRunCase({ ...sampleD3, sampleInput: sampleD3.sampleInput, sampleOutput: '   ' })
+    ).toEqual({ input: sampleD3.tests[0].input, expected: sampleD3.tests[0].expected });
   }, 30000);
 });
 

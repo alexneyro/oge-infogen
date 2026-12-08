@@ -261,6 +261,23 @@ export interface EvaluatedTestResult extends PyTestResult {
   passed: boolean;
 }
 
+export function pickTrialRunCase(
+  taskData: Pick<Task16Data, 'sampleInput' | 'sampleOutput' | 'tests'>
+): { input: string; expected: string } {
+  const sampleInput = taskData?.sampleInput;
+  const sampleOutput = taskData?.sampleOutput;
+  if (
+    typeof sampleInput === 'string' &&
+    sampleInput.trim().length > 0 &&
+    typeof sampleOutput === 'string' &&
+    sampleOutput.trim().length > 0
+  ) {
+    return { input: sampleInput, expected: sampleOutput };
+  }
+  const fallback = taskData?.tests?.[0];
+  return fallback ? { input: fallback.input, expected: fallback.expected } : { input: '', expected: '' };
+}
+
 function Task16Component({
   taskData,
   state
@@ -391,7 +408,9 @@ function Task16Component({
     setLoadSeconds(0);
   };
 
-  // Trial Run for Python (runs test 1)
+  const trialCase = pickTrialRunCase(taskData);
+
+  // Trial Run for Python (runs sampleInput / sampleOutput, falling back to tests[0])
   const handleTrialRun = async () => {
     if (!currentCode.trim() || isRunningTrial || isRunningFull || state.isSubmitted || selectedLang !== 'Python') return;
 
@@ -410,7 +429,7 @@ function Task16Component({
     try {
       const runResults = await runPythonTests(
         currentCode,
-        [taskData.tests[0]],
+        [trialCase],
         (_currIndex, _total, statusMsg) => {
           if (statusMsg.includes('Выполняется тест')) {
             setIsPyodideLoading(false);
@@ -423,7 +442,7 @@ function Task16Component({
           const isPass =
             !rawRes.error &&
             !rawRes.timedOut &&
-            compareOutput(taskData.tests[0].expected, rawRes.output);
+            compareOutput(trialCase.expected, rawRes.output);
 
           setTrialResult({
             ...rawRes,
@@ -435,7 +454,7 @@ function Task16Component({
 
       if (!abortRef.current.cancelled && runResults.length > 0) {
         const res0 = runResults[0];
-        const isPass = !res0.error && !res0.timedOut && compareOutput(taskData.tests[0].expected, res0.output);
+        const isPass = !res0.error && !res0.timedOut && compareOutput(trialCase.expected, res0.output);
         setTrialResult({
           ...res0,
           passed: isPass
@@ -778,10 +797,10 @@ function Task16Component({
               <tr>
                 <Td className="text-center font-bold font-mono text-xs text-theme-text-sec">1</Td>
                 <Td className="text-left whitespace-pre font-mono text-xs">
-                  {taskData.tests[0].input}
+                  {trialCase.input}
                 </Td>
                 <Td className="text-left font-mono text-xs font-bold whitespace-pre-line !text-emerald-600 dark:!text-emerald-400">
-                  {taskData.tests[0].expected}
+                  {trialCase.expected}
                 </Td>
                 <Td className="text-left font-mono text-xs whitespace-pre-line">
                   {trialResult.output.trim() || '—'}
