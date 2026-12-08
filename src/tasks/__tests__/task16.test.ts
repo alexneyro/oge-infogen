@@ -480,6 +480,148 @@ describe('Task 16 Level 2 generator & solver invariants', () => {
       expect(d.statement).not.toMatch(badPattern);
     }
   });
+
+  it('catches every non-equivalent boundary compare mutation in place (a) across 300 L2 seeds', () => {
+    type CompOp = '>' | '>=' | '<' | '<=';
+    const flipOp = (op: CompOp): CompOp =>
+      op === '>' ? '>=' : op === '>=' ? '>' : op === '<' ? '<=' : '<';
+    const evalOp = (x: number, op: CompOp, t: number): boolean =>
+      op === '>' ? x > t : op === '>=' ? x >= t : op === '<' ? x < t : x <= t;
+    const pyMod = (a: number, b: number) => ((a % b) + b) % b;
+
+    interface AtomRef { id: string; op: CompOp; mutatedOp: CompOp; threshold: number; }
+
+    const parseExpr = (
+      raw: string,
+      atoms: AtomRef[],
+      prefix: string
+    ): ((x: number, ov?: { id: string; op: CompOp }) => boolean) => {
+      let s = raw.trim();
+      if (s.startsWith('(') && s.endsWith(')')) {
+        let depth = 0;
+        let wrapsAll = true;
+        for (let i = 0; i < s.length; i++) {
+          if (s[i] === '(') depth++;
+          else if (s[i] === ')') depth--;
+          if (depth === 0 && i < s.length - 1) { wrapsAll = false; break; }
+        }
+        if (wrapsAll) s = s.slice(1, -1).trim();
+      }
+      const splitTop = (sep: ' or ' | ' and '): string[] => {
+        const res: string[] = [];
+        let depth = 0;
+        let start = 0;
+        for (let i = 0; i < s.length; i++) {
+          if (s[i] === '(') depth++;
+          else if (s[i] === ')') depth--;
+          else if (depth === 0 && s.slice(i, i + sep.length) === sep) {
+            res.push(s.slice(start, i));
+            i += sep.length - 1;
+            start = i + 1;
+          }
+        }
+        res.push(s.slice(start));
+        return res;
+      };
+      const orParts = splitTop(' or ');
+      if (orParts.length > 1) {
+        const fns = orParts.map((p, i) => parseExpr(p, atoms, `${prefix}.or${i}`));
+        return (x, ov) => fns.some((f) => f(x, ov));
+      }
+      const andParts = splitTop(' and ');
+      if (andParts.length > 1) {
+        const fns = andParts.map((p, i) => parseExpr(p, atoms, `${prefix}.and${i}`));
+        return (x, ov) => fns.every((f) => f(x, ov));
+      }
+
+      let m = s.match(/^(\d+) <= x <= (\d+)$/);
+      if (m) {
+        const lo = Number(m[1]);
+        const hi = Number(m[2]);
+        return (x) => x >= lo && x <= hi;
+      }
+      m = s.match(/^x (>|<|>=|<=) (-?\d+)$/);
+      if (m) {
+        const op = m[1] as CompOp;
+        const threshold = Number(m[2]);
+        const ref: AtomRef = { id: prefix, op, mutatedOp: flipOp(op), threshold };
+        atoms.push(ref);
+        return (x, ov) => evalOp(x, ov && ov.id === prefix ? ov.op : op, threshold);
+      }
+      m = s.match(/^x % (\d+) (==|!=) (\d+)$/);
+      if (m) {
+        const k = Number(m[1]);
+        const eq = m[2] === '==';
+        const dVal = Number(m[3]);
+        return (x) => (eq ? pyMod(x, k) === dVal : pyMod(x, k) !== dVal);
+      }
+      throw new Error(`Unsupported L2 atom: "${s}"`);
+    };
+
+    let nonEquivChecked = 0;
+
+    for (const d of generated) {
+      if (d.kind === 'radix') continue;
+      const m = d.meta!;
+      const isInt = Boolean(m.isIntegerMode);
+      const limMatch = d.statement.match(/не превышающ(?:их|ие) (\d+)/);
+      const limit = limMatch ? Number(limMatch[1]) : 30000;
+      const minAllowed = isInt ? -limit : 1;
+      const hasZeroTerm = d.kind === 'while';
+      const fixedK = m.fixedK;
+
+      const testNums = d.tests.map((tc) => parseTestNumbers(d.kind, tc.input, fixedK));
+      for (const nums of testNums) {
+        if (typeof fixedK === 'number') {
+          expect(nums).toHaveLength(fixedK);
+          expect(nums.every((x) => x > 0)).toBe(true);
+        }
+        for (const x of nums) {
+          expect(x).toBeGreaterThanOrEqual(minAllowed);
+          expect(x).toBeLessThanOrEqual(limit);
+          if (hasZeroTerm) expect(x).not.toBe(0);
+        }
+      }
+
+      const pyLines = d.solutionCode.python.split('\n');
+      const ifLine = pyLines.find((l) => /^    if .+:$/.test(l))!;
+      let condExpr = ifLine.trim().slice(3, -1);
+      const isTwo = m.outputMode === 'two';
+      const agg1 = d.aggregation! as 'sum' | 'count' | 'max' | 'min';
+      const agg2 = m.secondAggregation;
+      if (!isTwo && (agg1 === 'max' || agg1 === 'min')) {
+        condExpr = condExpr.replace(/ and x [><] m[xn]$/, '');
+      }
+
+      const atoms: AtomRef[] = [];
+      const condFn = parseExpr(condExpr, atoms, 'a');
+      const runAgg = (nums: number[], agg: 'sum' | 'count' | 'max' | 'min', ov?: { id: string; op: CompOp }) => {
+        const sub = nums.filter((x) => condFn(x, ov));
+        if (agg === 'max') return sub.length === 0 ? (isInt ? -limit - 1 : 0) : Math.max(...sub);
+        if (agg === 'min') return sub.length === 0 ? limit + 1 : Math.min(...sub);
+        return evaluateAggregation(agg, sub);
+      };
+      const evalOut = (ov?: { id: string; op: CompOp }) =>
+        testNums.map((nums) =>
+          isTwo ? `${runAgg(nums, agg1, ov)}\n${runAgg(nums, agg2!, ov)}` : String(runAgg(nums, agg1, ov))
+        );
+
+      const expected = d.tests.map((tc) => tc.expected);
+      expect(evalOut()).toEqual(expected);
+
+      for (const atom of atoms) {
+        const T = atom.threshold;
+        if (T < minAllowed || T > limit || (hasZeroTerm && T === 0)) continue;
+        if (condFn(T) === condFn(T, { id: atom.id, op: atom.mutatedOp })) continue;
+
+        nonEquivChecked++;
+        const mutOut = evalOut({ id: atom.id, op: atom.mutatedOp });
+        expect(mutOut).not.toEqual(expected);
+      }
+    }
+
+    expect(nonEquivChecked).toBeGreaterThan(0);
+  }, 5000);
 });
 
 describe('Task 16 Level 3 compound condition structural invariants', () => {

@@ -1447,7 +1447,9 @@ function makeConditionForFamily(
           test: (x) => x > X,
           py: `x > ${X}`,
           pas: `x > ${X}`,
-          cpp: `x > ${X}`
+          cpp: `x > ${X}`,
+          compareSub: sub,
+          compareX: X,
         };
       } else if (sub === 'lt') {
         return {
@@ -1459,7 +1461,9 @@ function makeConditionForFamily(
           test: (x) => x < X,
           py: `x < ${X}`,
           pas: `x < ${X}`,
-          cpp: `x < ${X}`
+          cpp: `x < ${X}`,
+          compareSub: sub,
+          compareX: X,
         };
       } else if (sub === 'gte') {
         return {
@@ -1471,7 +1475,9 @@ function makeConditionForFamily(
           test: (x) => x >= X,
           py: `x >= ${X}`,
           pas: `x >= ${X}`,
-          cpp: `x >= ${X}`
+          cpp: `x >= ${X}`,
+          compareSub: sub,
+          compareX: X,
         };
       } else {
         return {
@@ -1483,7 +1489,9 @@ function makeConditionForFamily(
           test: (x) => x <= X,
           py: `x <= ${X}`,
           pas: `x <= ${X}`,
-          cpp: `x <= ${X}`
+          cpp: `x <= ${X}`,
+          compareSub: sub,
+          compareX: X,
         };
       }
     }
@@ -1784,6 +1792,224 @@ interface CondContext {
   fallbackUsed?: boolean;
 }
 
+type BoundaryCompOp = '>' | '>=' | '<' | '<=';
+
+interface BoundaryCompareMutant {
+  id: string;
+  op: BoundaryCompOp;
+  mutatedOp: BoundaryCompOp;
+  threshold: number;
+  testMutated: (x: number) => boolean;
+}
+
+function evalBoundaryCompOp(x: number, op: BoundaryCompOp, t: number): boolean {
+  if (op === '>') return x > t;
+  if (op === '>=') return x >= t;
+  if (op === '<') return x < t;
+  return x <= t;
+}
+
+function flipBoundaryCompOp(op: BoundaryCompOp): BoundaryCompOp {
+  if (op === '>') return '>=';
+  if (op === '>=') return '>';
+  if (op === '<') return '<=';
+  return '<';
+}
+
+function extractCompareAtomFromCond(c: Condition): { op: BoundaryCompOp; threshold: number } | null {
+  if (c.family !== 'compare') return null;
+  if (c.compareSub && typeof c.compareX === 'number') {
+    const op: BoundaryCompOp =
+      c.compareSub === 'gt' ? '>' : c.compareSub === 'gte' ? '>=' : c.compareSub === 'lt' ? '<' : '<=';
+    return { op, threshold: c.compareX };
+  }
+  const m = c.py.trim().match(/^x (>|<|>=|<=) (-?\d+)$/);
+  if (m) {
+    return { op: m[1] as BoundaryCompOp, threshold: Number(m[2]) };
+  }
+  return null;
+}
+
+function extractL2BoundaryMutants(
+  cond1: Condition | null,
+  cond2: Condition | null,
+  connective: 'and' | 'or'
+): BoundaryCompareMutant[] {
+  if (!cond1 || !cond2) return [];
+  const res: BoundaryCompareMutant[] = [];
+  const a1 = extractCompareAtomFromCond(cond1);
+  if (a1) {
+    const mOp = flipBoundaryCompOp(a1.op);
+    res.push({
+      id: 'a.0',
+      op: a1.op,
+      mutatedOp: mOp,
+      threshold: a1.threshold,
+      testMutated: (x: number) => {
+        const v1 = evalBoundaryCompOp(x, mOp, a1.threshold);
+        return connective === 'or' ? v1 || cond2.test(x) : v1 && cond2.test(x);
+      },
+    });
+  }
+  const a2 = extractCompareAtomFromCond(cond2);
+  if (a2) {
+    const mOp = flipBoundaryCompOp(a2.op);
+    res.push({
+      id: 'a.1',
+      op: a2.op,
+      mutatedOp: mOp,
+      threshold: a2.threshold,
+      testMutated: (x: number) => {
+        const v2 = evalBoundaryCompOp(x, mOp, a2.threshold);
+        return connective === 'or' ? cond1.test(x) || v2 : cond1.test(x) && v2;
+      },
+    });
+  }
+  return res;
+}
+
+function sameBoundaryOutputs(a: string[], b: string[]): boolean {
+  return a.length === b.length && a.every((v, i) => v === b[i]);
+}
+
+function applyL2BoundaryImplanting(
+  suite: number[][],
+  ctx1: CondContext,
+  ctx2: CondContext | null,
+  fixedK: number | null,
+  calcWithCond: (nums: number[], testFn: (x: number) => boolean, ctx: CondContext) => number,
+  checkSignificance: (s: number[][], ctx: CondContext) => boolean
+): number[][] {
+  if (ctx1.kind === 'radix' || !ctx1.cond1 || !ctx1.cond2) return suite;
+
+  const mutants = extractL2BoundaryMutants(ctx1.cond1, ctx1.cond2, ctx1.connective);
+  const minAllowed = ctx1.isIntegerMode ? -ctx1.LIMIT : 1;
+  const maxAllowed = ctx1.LIMIT;
+  const hasZeroTerm = ctx1.kind === 'while';
+
+  const nonEquivMutants = mutants.filter((m) => {
+    const T = m.threshold;
+    if (T < minAllowed || T > maxAllowed) return false;
+    if (hasZeroTerm && T === 0) return false;
+    return ctx1.combinedTest(T) !== m.testMutated(T);
+  });
+  if (nonEquivMutants.length === 0) return suite;
+
+  const evalL2 = (s: number[][], pred: (x: number) => boolean): string[] =>
+    s.map((nums) =>
+      ctx2
+        ? `${calcWithCond(nums, pred, ctx1)}\n${calcWithCond(nums, pred, ctx2)}`
+        : String(calcWithCond(nums, pred, ctx1))
+    );
+
+  const origExp = evalL2(suite, ctx1.combinedTest);
+  const hasIndist = nonEquivMutants.some((m) => sameBoundaryOutputs(origExp, evalL2(suite, m.testMutated)));
+  if (!hasIndist) return suite;
+
+  const origV0Differs = !sameBoundaryOutputs(origExp, evalL2(suite, () => true));
+  const hasAnyMaxMin =
+    ctx1.agg === 'max' || ctx1.agg === 'min' || ctx2?.agg === 'max' || ctx2?.agg === 'min';
+
+  const checkInvariants = (cand: number[][], mustCatchIds: Set<string>, requireTest2AllMatch: boolean): boolean => {
+    for (let t = 0; t < 5; t++) {
+      const nums = cand[t];
+      if (nums.length === 0) return false;
+      if (fixedK !== null ? nums.length !== fixedK : nums.length > ctx1.NMAX) return false;
+      for (let i = 0; i < nums.length; i++) {
+        const x = nums[i];
+        if (x < minAllowed || x > maxAllowed) return false;
+        if (hasZeroTerm && x === 0) return false;
+        if (fixedK !== null && x <= 0) return false;
+      }
+      if (ctx1.isIntegerMode && !nums.some((x) => x < 0)) return false;
+      if (hasAnyMaxMin && nums.filter(ctx1.combinedTest).length === 0) return false;
+    }
+
+    if (requireTest2AllMatch && !cand[1].every(ctx1.combinedTest)) return false;
+    if (!checkSignificance(cand, ctx1)) return false;
+    if (ctx2 && !checkSignificance(cand, ctx2)) return false;
+
+    const candExp = evalL2(cand, ctx1.combinedTest);
+    if (origV0Differs && sameBoundaryOutputs(candExp, evalL2(cand, () => true))) return false;
+
+    if (!ctx2 && ctx1.connective === 'or' && (ctx1.agg === 'max' || ctx1.agg === 'min')) {
+      const c1Test = ctx1.cond1!.test;
+      const c2Test = ctx1.cond2!.test;
+      const isMax = ctx1.agg === 'max';
+      const mutatesNoParens = (nums: number[]): boolean => {
+        const trueVal = calcWithCond(nums, ctx1.combinedTest, ctx1);
+        let res = isMax ? (ctx1.isIntegerMode ? -ctx1.LIMIT - 1 : 0) : ctx1.LIMIT + 1;
+        for (const x of nums) {
+          if (c1Test(x) || (c2Test(x) && (isMax ? x > res : x < res))) {
+            res = x;
+          }
+        }
+        return res !== trueVal;
+      };
+      if (!cand.slice(1).some(mutatesNoParens)) return false;
+    }
+
+    for (const id of mustCatchIds) {
+      const pm = nonEquivMutants.find((mm) => mm.id === id);
+      if (pm && sameBoundaryOutputs(candExp, evalL2(cand, pm.testMutated))) return false;
+    }
+    return true;
+  };
+
+  let curSuite = suite.map((a) => [...a]);
+  const caughtIds = new Set<string>();
+  const origTest2AllMatch = suite[1].every(ctx1.combinedTest);
+
+  for (const m of nonEquivMutants) {
+    const curExp = evalL2(curSuite, ctx1.combinedTest);
+    if (!sameBoundaryOutputs(curExp, evalL2(curSuite, m.testMutated))) {
+      caughtIds.add(m.id);
+      continue;
+    }
+
+    const T = m.threshold;
+    let fixed = false;
+    const tryCand = (tIdx: number, newNums: number[], requireAllMatch2: boolean): boolean => {
+      const cand = curSuite.map((a, idx) => (idx === tIdx ? newNums : a));
+      const candExp = evalL2(cand, ctx1.combinedTest);
+      const candMut = evalL2(cand, m.testMutated);
+      if (candExp[tIdx] === candMut[tIdx]) return false;
+      if (!checkInvariants(cand, caughtIds, requireAllMatch2)) return false;
+      curSuite = cand;
+      caughtIds.add(m.id);
+      fixed = true;
+      return true;
+    };
+
+    for (const requireAllMatch2 of origTest2AllMatch ? [true, false] : [false]) {
+      // Pass 1: replace one element in tests 2..5 (indices 1..4)
+      for (const tIdx of [1, 2, 3, 4]) {
+        const nums = curSuite[tIdx];
+        for (let pos = 0; pos < nums.length; pos++) {
+          if (nums[pos] === T) continue;
+          const cand = [...nums];
+          cand[pos] = T;
+          if (tryCand(tIdx, cand, requireAllMatch2)) break;
+        }
+        if (fixed) break;
+      }
+      if (fixed) break;
+
+      // Pass 2: append T at the end (only when length is not fixedK)
+      if (fixedK === null) {
+        for (const tIdx of [1, 2, 3, 4]) {
+          const nums = curSuite[tIdx];
+          if (nums.length + 1 > ctx1.NMAX) continue;
+          if (tryCand(tIdx, [...nums, T], requireAllMatch2)) break;
+        }
+        if (fixed) break;
+      }
+    }
+  }
+
+  return curSuite;
+}
+
 function generateL2(rng: ReturnType<typeof makeRng>): Task16Data {
   const LIMIT_CANDIDATES = [1000, 3000, 5000, 10000, 30000];
   const L2_OR_PROB = 0.46;
@@ -1963,7 +2189,9 @@ function generateL2(rng: ReturnType<typeof makeRng>): Task16Data {
       test: (x: number) => (sub === 'gte' ? x >= limitThresh : x <= limitThresh),
       py: `x ${codeStr}`,
       pas: `x ${codeStr}`,
-      cpp: `x ${codeStr}`
+      cpp: `x ${codeStr}`,
+      compareSub: sub,
+      compareX: limitThresh,
     };
 
     const combinedTest = (x: number) => cond1.test(x) && cond2.test(x);
@@ -3615,6 +3843,8 @@ function generateL2(rng: ReturnType<typeof makeRng>): Task16Data {
   const isFixedK = fixedK !== null;
   const isTwoOut = secondAgg !== null;
   const ctxSecond: CondContext | null = isTwoOut ? { ...finalCtx, agg: secondAgg! } : null;
+
+  finalSuite = applyL2BoundaryImplanting(finalSuite, finalCtx, ctxSecond, fixedK, calcWithCond, checkSignificance);
 
   const tests = finalSuite.map((nums) => {
     let inputStr = '';
