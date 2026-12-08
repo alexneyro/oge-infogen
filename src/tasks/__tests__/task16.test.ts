@@ -136,6 +136,11 @@ describe('Task 16 Level 2 generator & solver invariants', () => {
       expect(d.tests).toHaveLength(5);
       expect(d.sampleInput).toBe(d.tests[0].input);
       expect(d.sampleOutput).toBe(d.tests[0].expected);
+      if (d.meta?.inputMode !== 'fixed_k') {
+        const sampleNums = parseTestNumbers(d.kind!, d.sampleInput);
+        expect(sampleNums.length).toBeGreaterThanOrEqual(3);
+        expect(sampleNums.length).toBeLessThanOrEqual(6);
+      }
       expect(d.meta).toBeDefined();
 
       if (d.meta?.fallbackUsed) fallbackCount++;
@@ -648,7 +653,63 @@ describe('Task 16 Level 3 compound condition structural invariants', () => {
 
     expect(flagACount).toBeGreaterThan(0);
   });
+
+  it('keeps short samples (<= 6 numbers outside L2 fixed_k) and gates L3 "Альтернативный способ" on >= 1 across L1-L3', () => {
+    const extractSampleNums = (d: Task16Data): number[] => {
+      const lines = d.sampleInput.trim().split('\n').map(Number);
+      if (d.meta?.inputMode === 'fixed_k') return lines;
+      if (d.kind === 'for' || !d.kind) {
+        expect(lines).toHaveLength(lines[0] + 1);
+        return lines.slice(1);
+      }
+      expect(lines[lines.length - 1]).toBe(0);
+      const body = lines.slice(0, -1);
+      expect(body).not.toContain(0);
+      return body;
+    };
+
+    for (let i = 1; i <= 300; i++) {
+      const d1 = task16.generate(1, makeRng(hashSeed(`stage3b-l1-${i}`))) as Task16Data;
+      const n1 = extractSampleNums(d1);
+      expect(n1.length).toBeGreaterThanOrEqual(3);
+      expect(n1.length).toBeLessThanOrEqual(6);
+    }
+
+    for (let i = 1; i <= 30; i++) {
+      const d2 = task16.generate(2, makeRng(hashSeed(`st3-${i}`))) as Task16Data;
+      const n2 = extractSampleNums(d2);
+      if (d2.meta?.inputMode !== 'fixed_k') {
+        expect(n2.length).toBeGreaterThanOrEqual(3);
+        expect(n2.length).toBeLessThanOrEqual(6);
+      }
+    }
+
+    for (const d3 of generatedL3) {
+      const n3 = extractSampleNums(d3);
+      expect(n3.length).toBeGreaterThanOrEqual(3);
+      expect(n3.length).toBeLessThanOrEqual(6);
+      expect(d3.explanation).not.toContain('\n\n\n');
+      expect(d3.explanation.endsWith('\n')).toBe(false);
+
+      if (d3.meta?.outputShape === 'index') {
+        const opt = Number(d3.sampleOutput.trim().split('\n')[0]);
+        expect(n3.filter((x) => x === opt)).toHaveLength(1);
+      }
+      if (d3.meta?.outputShape === 'single') {
+        expect(d3.sampleOutput.trim()).not.toBe('NO');
+      }
+
+      const hasAlt = d3.explanation.includes('Альтернативный способ');
+      if (d3.meta?.outputShape === 'flag') {
+        const isGte1 = /if cnt_flag >= 1:/.test(d3.solutionCode.python);
+        expect(hasAlt).toBe(isGte1);
+      } else {
+        expect(hasAlt).toBe(false);
+      }
+    }
+  }, 30000);
 });
+
 
 
 

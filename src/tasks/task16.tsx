@@ -4162,6 +4162,391 @@ function generateL2(rng: ReturnType<typeof makeRng>): Task16Data {
   };
 }
 
+function buildShortSampleL3(
+  LIMIT: number,
+  NMAX: number,
+  isIntegerMode: boolean,
+  agg: 'avg' | 'sum' | 'count' | 'max' | 'min',
+  scheme: 'A' | 'B',
+  threshold: number,
+  direction: 'gte' | 'lte',
+  condA: Condition | null,
+  condB: Condition | null,
+  outputMode: 'two' | 'one' | 'pair',
+  loopKind: 'for' | 'while',
+  fallbackTest: { input: string; expected: string; nums: number[] }
+): { input: string; expected: string } {
+  const sampleSeedStr = `${loopKind}|${outputMode}|${scheme}|${agg}|${LIMIT}|${NMAX}|${isIntegerMode}|${threshold}|${direction}|${condA?.textSingular ?? ''}|${condB?.textSingular ?? ''}|${fallbackTest.input}|shortSample`;
+  const sRng = makeRng(hashSeed(sampleSeedStr));
+
+  const minVal = isIntegerMode ? -LIMIT : 1;
+  const candidates: number[] = [];
+  for (let x = minVal; x <= LIMIT; x++) {
+    if (x !== 0) candidates.push(x);
+  }
+
+  const formatInput = (nums: number[]) =>
+    loopKind === 'while' ? `${nums.join('\n')}\n0` : `${nums.length}\n${nums.join('\n')}`;
+
+  const computeAvg10 = (vals: number[]): string | null => {
+    const n = vals.length;
+    const sum = vals.reduce((a, b) => a + b, 0);
+    if (Math.abs(20 * sum) % (2 * n) === n) return null;
+    const avg10 = Math.floor((10 * sum + Math.floor(n / 2)) / n);
+    return `${Math.floor(avg10 / 10)}.${Math.abs(avg10 % 10)}`;
+  };
+
+  const evaluateCandidate = (nums: number[], requireStrict: boolean): string | null => {
+    if (nums.length < 3 || nums.length > Math.min(6, NMAX)) return null;
+    if (nums.some((x) => x === 0 || x < minVal || x > LIMIT)) return null;
+    if (requireStrict && isIntegerMode && !nums.some((x) => x < 0)) return null;
+
+    if (outputMode === 'pair' || outputMode === 'one') {
+      const aNums = nums.filter((x) => condA!.test(x));
+      if (aNums.length === 0 || aNums.length === nums.length) return null;
+
+      if (condA?.compoundInfo && requireStrict) {
+        const { connective, cond1: c1, cond2: c2 } = condA.compoundInfo;
+        const hasAOnly = nums.some((x) => c1.test(x) && !c2.test(x));
+        const hasBOnly = nums.some((x) => !c1.test(x) && c2.test(x));
+        if (!hasAOnly || !hasBOnly) return null;
+        if (connective === 'and' && nums.length >= 4 && candidates.some((x) => !c1.test(x) && !c2.test(x))) {
+          if (!nums.some((x) => !c1.test(x) && !c2.test(x))) return null;
+        }
+      }
+
+      if (outputMode === 'pair') {
+        let bestVal = 0;
+        let bestIdx = 0;
+        let found = false;
+        for (let i = 0; i < nums.length; i++) {
+          const x = nums[i];
+          if (condA!.test(x)) {
+            if (!found || (agg === 'max' ? x > bestVal : x < bestVal)) {
+              bestVal = x;
+              bestIdx = i + 1;
+              found = true;
+            }
+          }
+        }
+        if (!found) return null;
+        if (nums.filter((x) => x === bestVal).length !== 1) return null;
+        const globalExt = agg === 'max' ? Math.max(...nums) : Math.min(...nums);
+        if (requireStrict && bestVal === globalExt) return null;
+        return `${bestVal}\n${bestIdx}`;
+      } else {
+        if (requireStrict && nums.length >= 4 && aNums.length < 2) return null;
+        const extOfA = agg === 'max' ? Math.max(...aNums) : Math.min(...aNums);
+        const globalExt = agg === 'max' ? Math.max(...nums) : Math.min(...nums);
+        if (requireStrict && extOfA === globalExt) return null;
+        return String(extOfA);
+      }
+    }
+
+    // outputMode === 'two' (flag)
+    const bNums = nums.filter((x) => condB!.test(x));
+    const cntB = bNums.length;
+    if (cntB === 0 || cntB === nums.length) return null;
+
+    if (requireStrict && condB?.compoundInfo) {
+      const { connective, cond1: c1, cond2: c2 } = condB.compoundInfo;
+      if (connective === 'and') {
+        if (!nums.some((x) => c1.test(x) && !c2.test(x)) || !nums.some((x) => !c1.test(x) && c2.test(x))) {
+          return null;
+        }
+      } else if (!(scheme === 'A' && direction === 'lte' && threshold === 1)) {
+        if (!nums.some((x) => c1.test(x) && !c2.test(x)) || !nums.some((x) => !c1.test(x) && c2.test(x))) {
+          return null;
+        }
+      }
+    }
+
+    let line1 = '';
+    let trapLine1: string | null = null;
+    if (scheme === 'A') {
+      if (agg === 'avg') {
+        const avgStr = computeAvg10(nums);
+        if (!avgStr) return null;
+        line1 = avgStr;
+        trapLine1 = computeAvg10(bNums);
+      } else if (agg === 'sum') {
+        const sum = nums.reduce((a, b) => a + b, 0);
+        if (requireStrict && sum === 0) return null;
+        line1 = String(sum);
+        trapLine1 = String(bNums.reduce((a, b) => a + b, 0));
+      } else if (agg === 'max') {
+        line1 = String(Math.max(...nums));
+        trapLine1 = String(Math.max(...bNums));
+      } else {
+        line1 = String(Math.min(...nums));
+        trapLine1 = String(Math.min(...bNums));
+      }
+    } else {
+      const aNums = nums.filter((x) => condA!.test(x));
+      if (aNums.length === 0 || aNums.length === nums.length) return null;
+
+      if (requireStrict && condA?.compoundInfo) {
+        const { connective, cond1: c1, cond2: c2 } = condA.compoundInfo;
+        const hasAOnly = nums.some((x) => c1.test(x) && !c2.test(x));
+        const hasBOnly = nums.some((x) => !c1.test(x) && c2.test(x));
+        if (!hasAOnly || !hasBOnly) return null;
+        if (connective === 'and' && nums.length >= 4 && candidates.some((x) => !c1.test(x) && !c2.test(x))) {
+          if (!nums.some((x) => !c1.test(x) && !c2.test(x))) return null;
+        }
+      }
+
+      if (agg === 'sum') {
+        const sumA = aNums.reduce((a, b) => a + b, 0);
+        if (requireStrict && sumA === 0) return null;
+        line1 = String(sumA);
+        trapLine1 = String(bNums.reduce((a, b) => a + b, 0));
+      } else if (agg === 'count') {
+        line1 = String(aNums.length);
+        trapLine1 = String(bNums.length);
+      } else if (agg === 'max') {
+        line1 = String(Math.max(...aNums));
+        trapLine1 = String(Math.max(...bNums));
+      } else {
+        line1 = String(Math.min(...aNums));
+        trapLine1 = String(Math.min(...bNums));
+      }
+    }
+
+    if (requireStrict && trapLine1 !== null && line1 === trapLine1) return null;
+
+    const flagYes = direction === 'gte' ? cntB >= threshold : cntB <= threshold;
+    if (requireStrict && !flagYes) return null;
+    return `${line1}\n${flagYes ? 'YES' : 'NO'}`;
+  };
+
+  const sampleWithBuckets = (n: number): number[] | null => {
+    const pick = <T,>(arr: T[]): T | null => (arr.length > 0 ? sRng.pick(arr) : null);
+
+    if (outputMode === 'pair' || outputMode === 'one') {
+      const matchA = candidates.filter((x) => condA!.test(x));
+      const nonMatchA = candidates.filter((x) => !condA!.test(x));
+      if (matchA.length === 0 || nonMatchA.length === 0) return null;
+
+      const sortedMatch = [...matchA].sort((a, b) => (agg === 'max' ? a - b : b - a));
+      const midLow = Math.floor(sortedMatch.length * 0.25);
+      const midHigh = Math.max(midLow, Math.floor(sortedMatch.length * 0.85) - 1);
+      const optCandidates = sortedMatch.slice(midLow, midHigh + 1);
+      const optSeed = optCandidates.length > 0 ? sRng.pick(optCandidates) : sRng.pick(matchA);
+      const extNM = nonMatchA.filter((x) => (agg === 'max' ? x > optSeed : x < optSeed));
+
+      if (condA?.compoundInfo) {
+        const { connective, cond1: c1, cond2: c2 } = condA.compoundInfo;
+        const pBoth = candidates.filter((x) => c1.test(x) && c2.test(x));
+        const pAOnly = candidates.filter((x) => c1.test(x) && !c2.test(x));
+        const pBOnly = candidates.filter((x) => !c1.test(x) && c2.test(x));
+        const pNeither = candidates.filter((x) => !c1.test(x) && !c2.test(x));
+
+        const nums: number[] = [];
+        if (connective === 'or') {
+          const elA = pick(pAOnly);
+          const elB = pick(pBOnly);
+          const nmTrap = pick(extNM.filter((x) => !c1.test(x) && !c2.test(x))) ?? pick(pNeither);
+          if (elA === null || elB === null || nmTrap === null) return null;
+          nums.push(elA, elB, nmTrap);
+          if (n >= 4 && pBoth.length > 0) nums.push(sRng.pick(pBoth));
+          while (nums.length < n) {
+            const extra = sRng.next() < 0.5 ? pick(matchA) : pick(nonMatchA);
+            if (extra === null) return null;
+            nums.push(extra);
+          }
+        } else {
+          const elBoth = pick(pBoth);
+          const elA = pick(pAOnly);
+          const elB = pick(pBOnly);
+          if (elBoth === null || elA === null || elB === null) return null;
+          nums.push(elBoth, elA, elB);
+          if (n >= 4) {
+            if (extNM.length > 0 && sRng.next() < 0.7) nums.push(sRng.pick(extNM));
+            else if (pNeither.length > 0) nums.push(sRng.pick(pNeither));
+            else nums.push(sRng.pick(nonMatchA));
+          }
+          while (nums.length < n) {
+            const subPool = outputMode === 'one' && sRng.next() < 0.6 ? pBoth : nonMatchA;
+            const extra = pick(subPool);
+            if (extra === null) return null;
+            nums.push(extra);
+          }
+        }
+        return sRng.shuffle(nums);
+      }
+
+      const nums: number[] = [optSeed];
+      const trapEl = extNM.length > 0 ? sRng.pick(extNM) : sRng.pick(nonMatchA);
+      nums.push(trapEl);
+      const matchSub = matchA.filter((x) => (agg === 'max' ? x < optSeed : x > optSeed));
+      if (n >= 4 && matchSub.length > 0) {
+        nums.push(sRng.pick(matchSub));
+      }
+      while (nums.length < n) {
+        const pool = sRng.next() < 0.45 && matchSub.length > 0 ? matchSub : nonMatchA;
+        nums.push(sRng.pick(pool));
+      }
+      return sRng.shuffle(nums);
+    }
+
+    // outputMode === 'two' (flag)
+    if (scheme === 'A') {
+      const matchB = candidates.filter((x) => condB!.test(x));
+      const nonMatchB = candidates.filter((x) => !condB!.test(x));
+      if (matchB.length === 0 || nonMatchB.length === 0) return null;
+
+      const targetCntB = direction === 'gte'
+        ? Math.min(threshold, n - 1)
+        : Math.min(threshold, 2, n - 1);
+
+      const nums: number[] = [];
+      if (condB?.compoundInfo) {
+        const { connective, cond1: c1, cond2: c2 } = condB.compoundInfo;
+        const pBoth = candidates.filter((x) => c1.test(x) && c2.test(x));
+        const pAOnly = candidates.filter((x) => c1.test(x) && !c2.test(x));
+        const pBOnly = candidates.filter((x) => !c1.test(x) && c2.test(x));
+        const pNeither = candidates.filter((x) => !c1.test(x) && !c2.test(x));
+
+        if (connective === 'or') {
+          if (targetCntB >= 2 && pAOnly.length > 0 && pBOnly.length > 0) {
+            nums.push(sRng.pick(pAOnly), sRng.pick(pBOnly));
+            while (nums.length < targetCntB) {
+              const extraM = pick(pBoth.length > 0 ? pBoth : matchB);
+              if (extraM === null) return null;
+              nums.push(extraM);
+            }
+          } else {
+            const firstM = pick(pBoth.length > 0 ? pBoth : matchB);
+            if (firstM === null) return null;
+            nums.push(firstM);
+            while (nums.length < targetCntB) {
+              const extraM = pick(matchB);
+              if (extraM === null) return null;
+              nums.push(extraM);
+            }
+          }
+          while (nums.length < n) {
+            const nm = pick(pNeither.length > 0 ? pNeither : nonMatchB);
+            if (nm === null) return null;
+            nums.push(nm);
+          }
+        } else {
+          for (let i = 0; i < targetCntB; i++) {
+            const el = pick(pBoth);
+            if (el === null) return null;
+            nums.push(el);
+          }
+          if (nums.length < n && pAOnly.length > 0) nums.push(sRng.pick(pAOnly));
+          if (nums.length < n && pBOnly.length > 0) nums.push(sRng.pick(pBOnly));
+          while (nums.length < n) {
+            const nm = pick(pNeither.length > 0 ? pNeither : nonMatchB);
+            if (nm === null) return null;
+            nums.push(nm);
+          }
+        }
+        return sRng.shuffle(nums);
+      }
+
+      for (let i = 0; i < targetCntB; i++) nums.push(sRng.pick(matchB));
+      while (nums.length < n) nums.push(sRng.pick(nonMatchB));
+      return sRng.shuffle(nums);
+    }
+
+    // scheme === 'B'
+    const vBoth = candidates.filter((x) => condA!.test(x) && condB!.test(x));
+    const vAOnly = candidates.filter((x) => condA!.test(x) && !condB!.test(x));
+    const vBOnly = candidates.filter((x) => !condA!.test(x) && condB!.test(x));
+    const vNeither = candidates.filter((x) => !condA!.test(x) && !condB!.test(x));
+
+    const matchA = candidates.filter((x) => condA!.test(x));
+    const nonMatchA = candidates.filter((x) => !condA!.test(x));
+    const matchB = candidates.filter((x) => condB!.test(x));
+    const nonMatchB = candidates.filter((x) => !condB!.test(x));
+    if (matchA.length === 0 || nonMatchA.length === 0 || matchB.length === 0 || nonMatchB.length === 0) {
+      return null;
+    }
+
+    const pickFromA = (arr: number[]): number | null => {
+      if (arr.length === 0) return null;
+      if (condA?.compoundInfo) {
+        const { cond1: c1, cond2: c2 } = condA.compoundInfo;
+        const c1Sub = arr.filter((x) => c1.test(x) && !c2.test(x));
+        const c2Sub = arr.filter((x) => !c1.test(x) && c2.test(x));
+        const subPools = [c1Sub, c2Sub, arr].filter((p) => p.length > 0);
+        return sRng.pick(sRng.pick(subPools));
+      }
+      return sRng.pick(arr);
+    };
+
+    const targetCntB = direction === 'gte'
+      ? Math.min(threshold, n - 1)
+      : Math.min(threshold, 2, n - 1);
+
+    const nums: number[] = [];
+    if (targetCntB >= 2 && vBoth.length > 0 && vBOnly.length > 0 && vAOnly.length > 0) {
+      nums.push(pickFromA(vBoth)!);
+      nums.push(pickFromA(vBOnly)!);
+      while (nums.length < targetCntB) {
+        const el = pickFromA(sRng.next() < 0.5 ? vBOnly : vBoth);
+        if (el === null) return null;
+        nums.push(el);
+      }
+      nums.push(pickFromA(vAOnly)!);
+      while (nums.length < n) {
+        const el = pickFromA(vNeither.length > 0 ? vNeither : nonMatchB);
+        if (el === null) return null;
+        nums.push(el);
+      }
+    } else {
+      for (let i = 0; i < targetCntB; i++) {
+        const pool = i === 0 && vBOnly.length > 0 ? vBOnly : matchB;
+        const el = pickFromA(pool);
+        if (el === null) return null;
+        nums.push(el);
+      }
+      const needA = Math.max(1, 2 - nums.filter((x) => condA!.test(x)).length);
+      for (let i = 0; i < needA && nums.length < n; i++) {
+        const el = pickFromA(vAOnly.length > 0 ? vAOnly : matchA);
+        if (el === null) return null;
+        nums.push(el);
+      }
+      while (nums.length < n) {
+        const el = pickFromA(vNeither.length > 0 ? vNeither : nonMatchB);
+        if (el === null) return null;
+        nums.push(el);
+      }
+    }
+    return sRng.shuffle(nums);
+  };
+
+  const tryLength = (n: number, requireStrict: boolean, maxAttempts: number): { input: string; expected: string } | null => {
+    for (let att = 0; att < maxAttempts; att++) {
+      const nums = sampleWithBuckets(n);
+      if (!nums) continue;
+      const expected = evaluateCandidate(nums, requireStrict);
+      if (expected !== null) {
+        return { input: formatInput(nums), expected };
+      }
+    }
+    return null;
+  };
+
+  const preferredLens = sRng.shuffle([4, 5]).concat([3]);
+  for (const n of preferredLens) {
+    const res = tryLength(n, true, 80);
+    if (res) return res;
+  }
+  const res6Strict = tryLength(6, true, 120);
+  if (res6Strict) return res6Strict;
+
+  for (const n of [...preferredLens, 6]) {
+    const res = tryLength(n, false, 100);
+    if (res) return res;
+  }
+
+  return { input: fallbackTest.input, expected: fallbackTest.expected };
+}
+
 function buildTask16L3Data(
   LIMIT: number,
   NMAX: number,
@@ -4176,8 +4561,24 @@ function buildTask16L3Data(
   outputMode: 'two' | 'one' | 'pair',
   loopKind: 'for' | 'while'
 ): Task16Data {
-  const sampleInput = tests[0].input;
-  const sampleOutput = tests[0].expected;
+  const shortSample = tests[0].nums.length > 6
+    ? buildShortSampleL3(
+        LIMIT,
+        NMAX,
+        isIntegerMode,
+        agg,
+        scheme,
+        threshold,
+        direction,
+        condA,
+        condB,
+        outputMode,
+        loopKind,
+        tests[0]
+      )
+    : null;
+  const sampleInput = shortSample ? shortSample.input : tests[0].input;
+  const sampleOutput = shortSample ? shortSample.expected : tests[0].expected;
 
   if (outputMode === 'pair') {
     const seqTypeStr = isIntegerMode ? 'целых' : 'натуральных';
@@ -5062,6 +5463,10 @@ function buildTask16L3Data(
 
     const numberSteps = (items: string[]): string => items.map((item, idx) => `${idx + 1}. ${item}`).join('\n');
 
+    const altFlagMethodText = (direction === 'gte' && threshold === 1)
+      ? `\n— Альтернативный способ (для порога 1): использовать логическую флаг-переменную, переключаемую в True при первом совпадении.`
+      : '';
+
     const explanation = loopKind === 'for'
       ? `Алгоритм решения:\n` +
         numberSteps([
@@ -5073,8 +5478,8 @@ function buildTask16L3Data(
           `После завершения цикла выводим сначала результат первой строки, а во второй строке «YES», если ${flagStr}, иначе «NO».`,
         ]) +
         `\n\nСпособы проверки флага:\n` +
-        `— Основной способ: вести счётчик подходящих элементов и по окончании цикла сравнить его с порогом ${threshold}.\n` +
-        `— Альтернативный способ (для порога 1): использовать логическую флаг-переменную, переключаемую в True при первом совпадении.` +
+        `— Основной способ: вести счётчик подходящих элементов и по окончании цикла сравнить его с порогом ${threshold}.` +
+        altFlagMethodText +
         (agg === 'avg' && scheme === 'A'
           ? `\n\nТипичная ошибка: делить сумму подходящих под условие флага элементов на их количество, тогда как требуется среднее арифметическое ВСЕХ N элементов всей последовательности.`
           : scheme === 'B'
@@ -5090,8 +5495,8 @@ function buildTask16L3Data(
           `После завершения цикла выводим сначала результат первой строки, а во второй строке «YES», если ${flagStr}, иначе «NO».`,
         ]) +
         `\n\nСпособы проверки флага:\n` +
-        `— Основной способ: вести счётчик подходящих элементов и по окончании цикла сравнить его с порогом ${threshold}.\n` +
-        `— Альтернативный способ (для порога 1): использовать логическую флаг-переменную, переключаемую в True при первом совпадении.` +
+        `— Основной способ: вести счётчик подходящих элементов и по окончании цикла сравнить его с порогом ${threshold}.` +
+        altFlagMethodText +
         (agg === 'avg' && scheme === 'A'
           ? `\n\nТипичная ошибка: делить сумму подходящих под условие флага элементов на их количество, тогда как требуется среднее арифметическое ВСЕХ элементов всей последовательности.`
           : scheme === 'B'
