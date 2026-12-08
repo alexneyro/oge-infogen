@@ -45,6 +45,8 @@ export interface Task16DiagnosticMeta {
   isIntegerMode?: boolean;
   connective?: 'and' | 'or';
   orPairKind?: 'diff_families' | 'div_div' | 'compare_range';
+  outputMode?: 'single' | 'two';
+  secondAggregation?: 'sum' | 'count' | 'max' | 'min';
 }
 
 export interface Task16Data {
@@ -3136,12 +3138,127 @@ function generateL2(rng: ReturnType<typeof makeRng>): Task16Data {
     }
   }
 
+  type L2Agg = 'sum' | 'count' | 'max' | 'min';
+  const L2_TWO_OUT_PROB = 0.10;
+  const TWO_OUT_PAIRS: [L2Agg, L2Agg][] = [
+    ['count', 'sum'],
+    ['count', 'max'],
+    ['count', 'min'],
+    ['sum', 'max'],
+    ['sum', 'min'],
+    ['max', 'min'],
+  ];
+  let secondAgg: L2Agg | null = null;
+
+  const buildTwoOutSuite = (ctx1: CondContext, ctx2: CondContext): number[][] | null => {
+    const a1 = ctx1.agg;
+    const a2 = ctx2.agg;
+    const hasMax = a1 === 'max' || a2 === 'max';
+    const hasMin = a1 === 'min' || a2 === 'min';
+    const driverAgg: L2Agg = hasMax ? 'max' : hasMin ? 'min' : a1;
+    const driverCtx: CondContext = { ...ctx1, agg: driverAgg };
+    const suite = buildTestSuite(driverCtx);
+    if (!suite) return null;
+
+    if (hasMax && hasMin) {
+      if (ctx1.connective === 'and') {
+        // Augment test3 and test5 so min also differentiates c1 vs M and c2 vs M
+        const minCtx: CondContext = a1 === 'min' ? ctx1 : ctx2;
+        if (!checkSignificance(suite, minCtx)) {
+          const t3 = suite[2];
+          const ans3Min = calcWithCond(t3, ctx1.combinedTest, minCtx);
+          const extraA = ctx1.poolA.filter((x) => x < ans3Min);
+          if (extraA.length > 0) {
+            const aMin = safePick(extraA, rng);
+            if (aMin !== null) {
+              const repIdx = t3.findIndex((x) => !ctx1.combinedTest(x) && !ctx1.cond1!.test(x));
+              if (repIdx !== -1) t3[repIdx] = aMin;
+              else t3.push(aMin);
+            }
+          }
+
+          const t5 = suite[4];
+          const ans5Max = calcWithCond(t5, ctx1.combinedTest, a1 === 'max' ? ctx1 : ctx2);
+          const ans5Min = calcWithCond(t5, ctx1.combinedTest, minCtx);
+          const extraB = ctx1.poolB.filter((x) => x < ans5Min);
+          if (extraB.length > 0) {
+            const bMin = safePick(extraB, rng);
+            if (bMin !== null) {
+              const nmGreaterCount = t5.filter((x) => !ctx1.combinedTest(x) && x > ans5Max).length;
+              const repIdx = t5.findIndex((x) => {
+                if (ctx1.combinedTest(x) || ctx1.cond2!.test(x)) return false;
+                if (x > ans5Max && nmGreaterCount <= 1) return false;
+                return true;
+              });
+              if (repIdx !== -1) t5[repIdx] = bMin;
+              else t5.push(bMin);
+            }
+          }
+        }
+      } else {
+        // OR mode: ensure test3 and test5 don't hide min/max difference behind poolBoth elements
+        if (!checkSignificance(suite, ctx1) || !checkSignificance(suite, ctx2)) {
+          const cleanTest = (tc: number[], keepPred: (x: number) => boolean) => {
+            const keepEl = tc.find(keepPred);
+            if (keepEl === undefined) return tc;
+            return tc.map((x) => {
+              if (ctx1.cond1!.test(x) && ctx1.cond2!.test(x)) {
+                return safePick(ctx1.nonMatching, rng) ?? x;
+              }
+              return x;
+            });
+          };
+          suite[2] = cleanTest(suite[2], (x) => ctx1.cond1!.test(x) && !ctx1.cond2!.test(x));
+          suite[4] = cleanTest(suite[4], (x) => !ctx1.cond1!.test(x) && ctx1.cond2!.test(x));
+        }
+      }
+    }
+
+    if (hasMax || hasMin) {
+      for (const tc of suite) {
+        if (tc.filter(ctx1.combinedTest).length === 0) return null;
+      }
+    }
+    if (!checkSignificance(suite, ctx1) || !checkSignificance(suite, ctx2)) return null;
+    return suite;
+  };
+
+  // Separate rng roll after AND/OR path so all single-output RNG paths remain byte-identical
+  if (finalCtx && finalSuite && !anyFallbackUsed && finalCtx.kind !== 'radix' && !finalCtx.isIntegerMode) {
+    if (rng.next() < L2_TWO_OUT_PROB) {
+      const startPairIdx = rng.int(0, TWO_OUT_PAIRS.length - 1);
+      for (let pairOffset = 0; pairOffset < TWO_OUT_PAIRS.length; pairOffset++) {
+        const [candAgg1, candAgg2] = TWO_OUT_PAIRS[(startPairIdx + pairOffset) % TWO_OUT_PAIRS.length];
+        const ctx1: CondContext = { ...finalCtx, agg: candAgg1 };
+        const ctx2: CondContext = { ...finalCtx, agg: candAgg2 };
+        if (!poolsViable(ctx1) || !poolsViable(ctx2)) continue;
+
+        let chosenSuite: number[][] | null = null;
+        for (let testAttempt = 0; testAttempt < 20; testAttempt++) {
+          const candSuite = buildTwoOutSuite(ctx1, ctx2);
+          if (candSuite) {
+            chosenSuite = candSuite;
+            break;
+          }
+        }
+        if (chosenSuite) {
+          finalCtx = ctx1;
+          finalSuite = chosenSuite;
+          secondAgg = candAgg2;
+          break;
+        }
+      }
+    }
+  }
+
   // Safety net if finalSuite is still null
   if (!finalSuite || !finalCtx) {
     throw new Error('Failed to generate valid test suite for Task 16 L2');
   }
 
   const { kind, agg, connective, orPairKind, isIntegerMode, LIMIT, NMAX, radixP, radixM, radixD, radixDStr, cond1, cond2 } = finalCtx;
+  const isTwoOut = secondAgg !== null;
+  const ctxSecond: CondContext | null = isTwoOut ? { ...finalCtx, agg: secondAgg! } : null;
 
   const tests = finalSuite.map((nums) => {
     let inputStr = '';
@@ -3150,7 +3267,9 @@ function generateL2(rng: ReturnType<typeof makeRng>): Task16Data {
     } else {
       inputStr = `${nums.join('\n')}\n0`;
     }
-    const expectedStr = String(calcWithCond(nums, finalCtx!.combinedTest, finalCtx!));
+    const expectedStr = isTwoOut
+      ? `${calcWithCond(nums, finalCtx!.combinedTest, finalCtx!)}\n${calcWithCond(nums, finalCtx!.combinedTest, ctxSecond!)}`
+      : String(calcWithCond(nums, finalCtx!.combinedTest, finalCtx!));
     return {
       input: inputStr,
       expected: expectedStr
@@ -3176,14 +3295,30 @@ function generateL2(rng: ReturnType<typeof makeRng>): Task16Data {
     aggOut = 'значение минимального искомого элемента последовательности';
   }
 
+  const outShortTwo = (a: L2Agg): string => {
+    if (a === 'count') return 'количество';
+    if (a === 'sum') return 'сумму';
+    if (a === 'max') return 'наибольшее из таких чисел';
+    return 'наименьшее из таких чисел';
+  };
+  const secondClauseTwo = secondAgg === 'sum'
+    ? 'и сумму этих элементов'
+    : secondAgg === 'max'
+      ? 'и наибольшее из таких чисел'
+      : 'и наименьшее из таких чисел';
+  const twoHasExtremum = isTwoOut && (agg === 'max' || agg === 'min' || secondAgg === 'max' || secondAgg === 'min');
+
   let statement = '';
   const seqTypeStr = isIntegerMode ? 'целых' : 'натуральных';
   const seqTypeAcc = isIntegerMode ? 'целые' : 'натуральные';
 
   let p1 = '';
   let p2 = '';
-  const p4 = `Программа должна напечатать одно число — ${aggOut}` +
-    ((agg === 'max' || agg === 'min') ? ' (гарантируется, что хотя бы одно такое число в последовательности есть)' : '') + '.';
+  const p4 = isTwoOut
+    ? `Программа должна напечатать два числа: в первой строке — ${outShortTwo(agg)}, во второй — ${outShortTwo(secondAgg!)}` +
+      (twoHasExtremum ? ' (гарантируется, что хотя бы одно такое число в последовательности есть)' : '') + '.'
+    : `Программа должна напечатать одно число — ${aggOut}` +
+      ((agg === 'max' || agg === 'min') ? ' (гарантируется, что хотя бы одно такое число в последовательности есть)' : '') + '.';
 
   const connWord = connective === 'or' ? 'или' : 'и';
 
@@ -3192,14 +3327,18 @@ function generateL2(rng: ReturnType<typeof makeRng>): Task16Data {
       ? `которые ${cond1!.textPlural} ${connWord} ${cond2!.textPlural}`
       : `которое ${cond1!.textSingular} ${connWord} ${cond2!.textSingular}`;
     const limStr = isIntegerMode ? `по модулю не превышающих ${LIMIT}` : `не превышающих ${LIMIT}`;
-    p1 = `Напишите программу, которая определяет ${aggMain} последовательности ${seqTypeStr} чисел, ${condRelStr}.`;
+    p1 = isTwoOut
+      ? `Напишите программу, которая определяет ${aggMain} последовательности ${seqTypeStr} чисел, ${condRelStr}, ${secondClauseTwo}.`
+      : `Напишите программу, которая определяет ${aggMain} последовательности ${seqTypeStr} чисел, ${condRelStr}.`;
     p2 = `Программа получает на вход число N (1 ≤ N ≤ ${NMAX}), а затем N ${seqTypeStr} чисел, ${limStr}, каждое с новой строки.`;
   } else if (kind === 'while') {
     const condRelStr = (agg === 'count' || agg === 'sum')
       ? `которые ${cond1!.textPlural} ${connWord} ${cond2!.textPlural}`
       : `которое ${cond1!.textSingular} ${connWord} ${cond2!.textSingular}`;
     const limStr = isIntegerMode ? `по модулю не превышающие ${LIMIT}` : `не превышающие ${LIMIT}`;
-    p1 = `Напишите программу, которая определяет ${aggMain} последовательности ${seqTypeStr} чисел, ${condRelStr}.`;
+    p1 = isTwoOut
+      ? `Напишите программу, которая определяет ${aggMain} последовательности ${seqTypeStr} чисел, ${condRelStr}, ${secondClauseTwo}.`
+      : `Напишите программу, которая определяет ${aggMain} последовательности ${seqTypeStr} чисел, ${condRelStr}.`;
     p2 = `Программа получает на вход ${seqTypeAcc} числа, ${limStr}. Количество введённых чисел неизвестно, но не превышает ${NMAX}. Последовательность чисел заканчивается числом 0 (0 — признак окончания ввода, не входит в последовательность).`;
   } else {
     const radixSystemStr = radixP === 8 ? 'восьмеричной' : 'шестнадцатеричной';
@@ -3212,132 +3351,203 @@ function generateL2(rng: ReturnType<typeof makeRng>): Task16Data {
 
   statement = `${p1}\n\n${p2}\n\n${p4}`;
 
-  let pyCond = '';
-  let pasCond = '';
-  let cppCond = '';
-
-  if (kind === 'radix') {
-    const minVal = Math.pow(radixP, radixM - 1);
-    const maxVal = Math.pow(radixP, radixM) - 1;
-    pyCond = `${minVal} <= x <= ${maxVal} and x % ${radixP} == ${radixD}`;
-    pasCond = `(x >= ${minVal}) and (x <= ${maxVal}) and (x mod ${radixP} = ${radixD})`;
-    cppCond = `x >= ${minVal} && x <= ${maxVal} && x % ${radixP} == ${radixD}`;
-  } else if (connective === 'or') {
-    const pyOp = (c: Condition) => (c.family === 'digit_count' ? `(${c.py})` : c.py);
-    const pyOr = `${pyOp(cond1!)} or ${pyOp(cond2!)}`;
-    pyCond = (agg === 'max' || agg === 'min') ? `(${pyOr})` : pyOr;
-    pasCond = `(${cond1!.pas}) or (${cond2!.pas})`;
-    const cppOr = `(${cond1!.cpp}) || (${cond2!.cpp})`;
-    cppCond = (agg === 'max' || agg === 'min') ? `(${cppOr})` : cppOr;
-  } else {
-    pyCond = `${cond1!.py} and ${cond2!.py}`;
-    pasCond = `(${cond1!.pas}) and (${cond2!.pas})`;
-    cppCond = `${cond1!.cpp} && ${cond2!.cpp}`;
-  }
-
+  let pyCode = '';
+  let pasCode = '';
+  let cppCode = '';
   let pyInit = '0';
   let pasInit = '0';
   let cppInit = '0';
 
-  if (agg === 'sum' || agg === 'count') {
-    pyInit = '0';
-    pasInit = '0';
-    cppInit = '0';
-  } else if (agg === 'max') {
-    if (isIntegerMode) {
-      const initVal = -LIMIT - 1;
-      pyInit = String(initVal);
-      pasInit = String(initVal);
-      cppInit = String(initVal);
+  if (isTwoOut) {
+    const pairAggs: [L2Agg, L2Agg] = [agg, secondAgg!];
+    const varNameOf = (a: L2Agg): string => (a === 'count' ? 'count' : a === 'sum' ? 's' : a === 'max' ? 'mx' : 'mn');
+    const initValOf = (a: L2Agg): number => (a === 'min' ? LIMIT + 1 : 0);
+
+    const v1 = varNameOf(agg);
+    const v2 = varNameOf(secondAgg!);
+
+    const pyOpTwo = (c: Condition) => (c.family === 'digit_count' ? `(${c.py})` : c.py);
+    const pyCondTwo = connective === 'or'
+      ? `${pyOpTwo(cond1!)} or ${pyOpTwo(cond2!)}`
+      : `${cond1!.py} and ${cond2!.py}`;
+    const pasCondTwo = connective === 'or'
+      ? `(${cond1!.pas}) or (${cond2!.pas})`
+      : `(${cond1!.pas}) and (${cond2!.pas})`;
+    const cppCondTwo = connective === 'or'
+      ? `(${cond1!.cpp}) || (${cond2!.cpp})`
+      : `${cond1!.cpp} && ${cond2!.cpp}`;
+
+    const pyInits = pairAggs.map((a) => `${varNameOf(a)} = ${initValOf(a)}`).join('\n');
+    const pyUpdates = pairAggs.map((a) => {
+      if (a === 'count') return '        count += 1';
+      if (a === 'sum') return '        s += x';
+      if (a === 'max') return '        if x > mx:\n            mx = x';
+      return '        if x < mn:\n            mn = x';
+    }).join('\n');
+
+    if (kind === 'for') {
+      pyCode = `n = int(input())\n${pyInits}\nfor _ in range(n):\n    x = int(input())\n    if ${pyCondTwo}:\n${pyUpdates}\nprint(${v1})\nprint(${v2})`;
     } else {
+      pyCode = `x = int(input())\n${pyInits}\nwhile x != 0:\n    if ${pyCondTwo}:\n${pyUpdates}\n    x = int(input())\nprint(${v1})\nprint(${v2})`;
+    }
+
+    const intAggs = pairAggs.filter((a) => a !== 'sum');
+    const hasSum = pairAggs.includes('sum');
+
+    const pasIntVars = [...(kind === 'for' ? ['n', 'i', 'x'] : ['x']), ...intAggs.map(varNameOf)];
+    const pasVarDecl = `var ${pasIntVars.join(', ')}: integer;` + (hasSum ? '\n  s: int64;' : '');
+    const pasInits = pairAggs.map((a) => `  ${varNameOf(a)} := ${initValOf(a)};`).join('\n');
+    const pasUpdates = pairAggs.map((a) => {
+      if (a === 'count') return '      count := count + 1;';
+      if (a === 'sum') return '      s := s + x;';
+      if (a === 'max') return '      if x > mx then\n        mx := x;';
+      return '      if x < mn then\n        mn := x;';
+    }).join('\n');
+
+    if (kind === 'for') {
+      pasCode = `${pasVarDecl}\nbegin\n  readln(n);\n${pasInits}\n  for i := 1 to n do\n  begin\n    readln(x);\n    if ${pasCondTwo} then\n    begin\n${pasUpdates}\n    end;\n  end;\n  writeln(${v1});\n  writeln(${v2});\nend.`;
+    } else {
+      pasCode = `${pasVarDecl}\nbegin\n  readln(x);\n${pasInits}\n  while x <> 0 do\n  begin\n    if ${pasCondTwo} then\n    begin\n${pasUpdates}\n    end;\n    readln(x);\n  end;\n  writeln(${v1});\n  writeln(${v2});\nend.`;
+    }
+
+    const cppIntDecls = [
+      ...(kind === 'for' ? ['n', 'x'] : ['x']),
+      ...intAggs.map((a) => `${varNameOf(a)} = ${initValOf(a)}`),
+    ];
+    const cppVarDecl = `    int ${cppIntDecls.join(', ')};` + (hasSum ? '\n    long long s = 0;' : '');
+    const cppUpdates = pairAggs.map((a) => {
+      if (a === 'count') return '            count++;';
+      if (a === 'sum') return '            s += x;';
+      if (a === 'max') return '            if (x > mx) mx = x;';
+      return '            if (x < mn) mn = x;';
+    }).join('\n');
+
+    if (kind === 'for') {
+      cppCode = `#include <iostream>\nusing namespace std;\n\nint main() {\n${cppVarDecl}\n    cin >> n;\n    for (int i = 0; i < n; i++) {\n        cin >> x;\n        if (${cppCondTwo}) {\n${cppUpdates}\n        }\n    }\n    cout << ${v1} << endl << ${v2};\n    return 0;\n}`;
+    } else {
+      cppCode = `#include <iostream>\nusing namespace std;\n\nint main() {\n${cppVarDecl}\n    cin >> x;\n    while (x != 0) {\n        if (${cppCondTwo}) {\n${cppUpdates}\n        }\n        cin >> x;\n    }\n    cout << ${v1} << endl << ${v2};\n    return 0;\n}`;
+    }
+  } else {
+    let pyCond = '';
+    let pasCond = '';
+    let cppCond = '';
+
+    if (kind === 'radix') {
+      const minVal = Math.pow(radixP, radixM - 1);
+      const maxVal = Math.pow(radixP, radixM) - 1;
+      pyCond = `${minVal} <= x <= ${maxVal} and x % ${radixP} == ${radixD}`;
+      pasCond = `(x >= ${minVal}) and (x <= ${maxVal}) and (x mod ${radixP} = ${radixD})`;
+      cppCond = `x >= ${minVal} && x <= ${maxVal} && x % ${radixP} == ${radixD}`;
+    } else if (connective === 'or') {
+      const pyOp = (c: Condition) => (c.family === 'digit_count' ? `(${c.py})` : c.py);
+      const pyOr = `${pyOp(cond1!)} or ${pyOp(cond2!)}`;
+      pyCond = (agg === 'max' || agg === 'min') ? `(${pyOr})` : pyOr;
+      pasCond = `(${cond1!.pas}) or (${cond2!.pas})`;
+      const cppOr = `(${cond1!.cpp}) || (${cond2!.cpp})`;
+      cppCond = (agg === 'max' || agg === 'min') ? `(${cppOr})` : cppOr;
+    } else {
+      pyCond = `${cond1!.py} and ${cond2!.py}`;
+      pasCond = `(${cond1!.pas}) and (${cond2!.pas})`;
+      cppCond = `${cond1!.cpp} && ${cond2!.cpp}`;
+    }
+
+    if (agg === 'sum' || agg === 'count') {
       pyInit = '0';
       pasInit = '0';
       cppInit = '0';
-    }
-  } else { // min
-    if (kind === 'radix') {
-      const maxVal = Math.pow(radixP, radixM) - 1;
-      const initVal = maxVal + 1;
-      pyInit = String(initVal);
-      pasInit = String(initVal);
-      cppInit = String(initVal);
-    } else {
-      const initVal = LIMIT + 1;
-      pyInit = String(initVal);
-      pasInit = String(initVal);
-      cppInit = String(initVal);
-    }
-  }
-
-  // Python solution
-  let pyCode = '';
-  if (kind === 'for') {
-    if (agg === 'count') {
-      pyCode = `n = int(input())\ncount = 0\nfor _ in range(n):\n    x = int(input())\n    if ${pyCond}:\n        count += 1\nprint(count)`;
-    } else if (agg === 'sum') {
-      pyCode = `n = int(input())\ns = 0\nfor _ in range(n):\n    x = int(input())\n    if ${pyCond}:\n        s += x\nprint(s)`;
     } else if (agg === 'max') {
-      pyCode = `n = int(input())\nmx = ${pyInit}\nfor _ in range(n):\n    x = int(input())\n    if ${pyCond} and x > mx:\n        mx = x\nprint(mx)`;
-    } else {
-      pyCode = `n = int(input())\nmn = ${pyInit}\nfor _ in range(n):\n    x = int(input())\n    if ${pyCond} and x < mn:\n        mn = x\nprint(mn)`;
+      if (isIntegerMode) {
+        const initVal = -LIMIT - 1;
+        pyInit = String(initVal);
+        pasInit = String(initVal);
+        cppInit = String(initVal);
+      } else {
+        pyInit = '0';
+        pasInit = '0';
+        cppInit = '0';
+      }
+    } else { // min
+      if (kind === 'radix') {
+        const maxVal = Math.pow(radixP, radixM) - 1;
+        const initVal = maxVal + 1;
+        pyInit = String(initVal);
+        pasInit = String(initVal);
+        cppInit = String(initVal);
+      } else {
+        const initVal = LIMIT + 1;
+        pyInit = String(initVal);
+        pasInit = String(initVal);
+        cppInit = String(initVal);
+      }
     }
-  } else {
-    if (agg === 'count') {
-      pyCode = `x = int(input())\ncount = 0\nwhile x != 0:\n    if ${pyCond}:\n        count += 1\n    x = int(input())\nprint(count)`;
-    } else if (agg === 'sum') {
-      pyCode = `x = int(input())\ns = 0\nwhile x != 0:\n    if ${pyCond}:\n        s += x\n    x = int(input())\nprint(s)`;
-    } else if (agg === 'max') {
-      pyCode = `x = int(input())\nmx = ${pyInit}\nwhile x != 0:\n    if ${pyCond} and x > mx:\n        mx = x\n    x = int(input())\nprint(mx)`;
-    } else {
-      pyCode = `x = int(input())\nmn = ${pyInit}\nwhile x != 0:\n    if ${pyCond} and x < mn:\n        mn = x\n    x = int(input())\nprint(mn)`;
-    }
-  }
 
-  // Pascal solution
-  let pasCode = '';
-  if (kind === 'for') {
-    if (agg === 'max') {
-      pasCode = `var n, i, x, mx: integer;\nbegin\n  readln(n);\n  mx := ${pasInit};\n  for i := 1 to n do\n  begin\n    readln(x);\n    if (${pasCond}) and (x > mx) then\n      mx := x;\n  end;\n  writeln(mx);\nend.`;
-    } else if (agg === 'min') {
-      pasCode = `var n, i, x, mn: integer;\nbegin\n  readln(n);\n  mn := ${pasInit};\n  for i := 1 to n do\n  begin\n    readln(x);\n    if (${pasCond}) and (x < mn) then\n      mn := x;\n  end;\n  writeln(mn);\nend.`;
-    } else if (agg === 'sum') {
-      pasCode = `var n, i, x: integer;\n  s: int64;\nbegin\n  readln(n);\n  s := 0;\n  for i := 1 to n do\n  begin\n    readln(x);\n    if ${pasCond} then\n      s := s + x;\n  end;\n  writeln(s);\nend.`;
+    // Python solution
+    if (kind === 'for') {
+      if (agg === 'count') {
+        pyCode = `n = int(input())\ncount = 0\nfor _ in range(n):\n    x = int(input())\n    if ${pyCond}:\n        count += 1\nprint(count)`;
+      } else if (agg === 'sum') {
+        pyCode = `n = int(input())\ns = 0\nfor _ in range(n):\n    x = int(input())\n    if ${pyCond}:\n        s += x\nprint(s)`;
+      } else if (agg === 'max') {
+        pyCode = `n = int(input())\nmx = ${pyInit}\nfor _ in range(n):\n    x = int(input())\n    if ${pyCond} and x > mx:\n        mx = x\nprint(mx)`;
+      } else {
+        pyCode = `n = int(input())\nmn = ${pyInit}\nfor _ in range(n):\n    x = int(input())\n    if ${pyCond} and x < mn:\n        mn = x\nprint(mn)`;
+      }
     } else {
-      pasCode = `var n, i, x, count: integer;\nbegin\n  readln(n);\n  count := 0;\n  for i := 1 to n do\n  begin\n    readln(x);\n    if ${pasCond} then\n      count := count + 1;\n  end;\n  writeln(count);\nend.`;
+      if (agg === 'count') {
+        pyCode = `x = int(input())\ncount = 0\nwhile x != 0:\n    if ${pyCond}:\n        count += 1\n    x = int(input())\nprint(count)`;
+      } else if (agg === 'sum') {
+        pyCode = `x = int(input())\ns = 0\nwhile x != 0:\n    if ${pyCond}:\n        s += x\n    x = int(input())\nprint(s)`;
+      } else if (agg === 'max') {
+        pyCode = `x = int(input())\nmx = ${pyInit}\nwhile x != 0:\n    if ${pyCond} and x > mx:\n        mx = x\n    x = int(input())\nprint(mx)`;
+      } else {
+        pyCode = `x = int(input())\nmn = ${pyInit}\nwhile x != 0:\n    if ${pyCond} and x < mn:\n        mn = x\n    x = int(input())\nprint(mn)`;
+      }
     }
-  } else {
-    if (agg === 'max') {
-      pasCode = `var x, mx: integer;\nbegin\n  readln(x);\n  mx := ${pasInit};\n  while x <> 0 do\n  begin\n    if (${pasCond}) and (x > mx) then\n      mx := x;\n    readln(x);\n  end;\n  writeln(mx);\nend.`;
-    } else if (agg === 'min') {
-      pasCode = `var x, mn: integer;\nbegin\n  readln(x);\n  mn := ${pasInit};\n  while x <> 0 do\n  begin\n    if (${pasCond}) and (x < mn) then\n      mn := x;\n    readln(x);\n  end;\n  writeln(mn);\nend.`;
-    } else if (agg === 'sum') {
-      pasCode = `var x: integer;\n  s: int64;\nbegin\n  readln(x);\n  s := 0;\n  while x <> 0 do\n  begin\n    if ${pasCond} then\n      s := s + x;\n    readln(x);\n  end;\n  writeln(s);\nend.`;
-    } else {
-      pasCode = `var x, count: integer;\nbegin\n  readln(x);\n  count := 0;\n  while x <> 0 do\n  begin\n    if ${pasCond} then\n      count := count + 1;\n    readln(x);\n  end;\n  writeln(count);\nend.`;
-    }
-  }
 
-  // C++ solution
-  let cppCode = '';
-  if (kind === 'for') {
-    if (agg === 'max') {
-      cppCode = `#include <iostream>\nusing namespace std;\n\nint main() {\n    int n, x, mx = ${cppInit};\n    cin >> n;\n    for (int i = 0; i < n; i++) {\n        cin >> x;\n        if (${cppCond} && x > mx) {\n            mx = x;\n        }\n    }\n    cout << mx;\n    return 0;\n}`;
-    } else if (agg === 'min') {
-      cppCode = `#include <iostream>\nusing namespace std;\n\nint main() {\n    int n, x, mn = ${cppInit};\n    cin >> n;\n    for (int i = 0; i < n; i++) {\n        cin >> x;\n        if (${cppCond} && x < mn) {\n            mn = x;\n        }\n    }\n    cout << mn;\n    return 0;\n}`;
-    } else if (agg === 'sum') {
-      cppCode = `#include <iostream>\nusing namespace std;\n\nint main() {\n    int n, x;\n    long long s = 0;\n    cin >> n;\n    for (int i = 0; i < n; i++) {\n        cin >> x;\n        if (${cppCond}) {\n            s += x;\n        }\n    }\n    cout << s;\n    return 0;\n}`;
+    // Pascal solution
+    if (kind === 'for') {
+      if (agg === 'max') {
+        pasCode = `var n, i, x, mx: integer;\nbegin\n  readln(n);\n  mx := ${pasInit};\n  for i := 1 to n do\n  begin\n    readln(x);\n    if (${pasCond}) and (x > mx) then\n      mx := x;\n  end;\n  writeln(mx);\nend.`;
+      } else if (agg === 'min') {
+        pasCode = `var n, i, x, mn: integer;\nbegin\n  readln(n);\n  mn := ${pasInit};\n  for i := 1 to n do\n  begin\n    readln(x);\n    if (${pasCond}) and (x < mn) then\n      mn := x;\n  end;\n  writeln(mn);\nend.`;
+      } else if (agg === 'sum') {
+        pasCode = `var n, i, x: integer;\n  s: int64;\nbegin\n  readln(n);\n  s := 0;\n  for i := 1 to n do\n  begin\n    readln(x);\n    if ${pasCond} then\n      s := s + x;\n  end;\n  writeln(s);\nend.`;
+      } else {
+        pasCode = `var n, i, x, count: integer;\nbegin\n  readln(n);\n  count := 0;\n  for i := 1 to n do\n  begin\n    readln(x);\n    if ${pasCond} then\n      count := count + 1;\n  end;\n  writeln(count);\nend.`;
+      }
     } else {
-      cppCode = `#include <iostream>\nusing namespace std;\n\nint main() {\n    int n, x, count = 0;\n    cin >> n;\n    for (int i = 0; i < n; i++) {\n        cin >> x;\n        if (${cppCond}) {\n            count++;\n        }\n    }\n    cout << count;\n    return 0;\n}`;
+      if (agg === 'max') {
+        pasCode = `var x, mx: integer;\nbegin\n  readln(x);\n  mx := ${pasInit};\n  while x <> 0 do\n  begin\n    if (${pasCond}) and (x > mx) then\n      mx := x;\n    readln(x);\n  end;\n  writeln(mx);\nend.`;
+      } else if (agg === 'min') {
+        pasCode = `var x, mn: integer;\nbegin\n  readln(x);\n  mn := ${pasInit};\n  while x <> 0 do\n  begin\n    if (${pasCond}) and (x < mn) then\n      mn := x;\n    readln(x);\n  end;\n  writeln(mn);\nend.`;
+      } else if (agg === 'sum') {
+        pasCode = `var x: integer;\n  s: int64;\nbegin\n  readln(x);\n  s := 0;\n  while x <> 0 do\n  begin\n    if ${pasCond} then\n      s := s + x;\n    readln(x);\n  end;\n  writeln(s);\nend.`;
+      } else {
+        pasCode = `var x, count: integer;\nbegin\n  readln(x);\n  count := 0;\n  while x <> 0 do\n  begin\n    if ${pasCond} then\n      count := count + 1;\n    readln(x);\n  end;\n  writeln(count);\nend.`;
+      }
     }
-  } else {
-    if (agg === 'max') {
-      cppCode = `#include <iostream>\nusing namespace std;\n\nint main() {\n    int x, mx = ${cppInit};\n    cin >> x;\n    while (x != 0) {\n        if (${cppCond} && x > mx) {\n            mx = x;\n        }\n        cin >> x;\n    }\n    cout << mx;\n    return 0;\n}`;
-    } else if (agg === 'min') {
-      cppCode = `#include <iostream>\nusing namespace std;\n\nint main() {\n    int x, mn = ${cppInit};\n    cin >> x;\n    while (x != 0) {\n        if (${cppCond} && x < mn) {\n            mn = x;\n        }\n        cin >> x;\n    }\n    cout << mn;\n    return 0;\n}`;
-    } else if (agg === 'sum') {
-      cppCode = `#include <iostream>\nusing namespace std;\n\nint main() {\n    int x;\n    long long s = 0;\n    cin >> x;\n    while (x != 0) {\n        if (${cppCond}) {\n            s += x;\n        }\n        cin >> x;\n    }\n    cout << s;\n    return 0;\n}`;
+
+    // C++ solution
+    if (kind === 'for') {
+      if (agg === 'max') {
+        cppCode = `#include <iostream>\nusing namespace std;\n\nint main() {\n    int n, x, mx = ${cppInit};\n    cin >> n;\n    for (int i = 0; i < n; i++) {\n        cin >> x;\n        if (${cppCond} && x > mx) {\n            mx = x;\n        }\n    }\n    cout << mx;\n    return 0;\n}`;
+      } else if (agg === 'min') {
+        cppCode = `#include <iostream>\nusing namespace std;\n\nint main() {\n    int n, x, mn = ${cppInit};\n    cin >> n;\n    for (int i = 0; i < n; i++) {\n        cin >> x;\n        if (${cppCond} && x < mn) {\n            mn = x;\n        }\n    }\n    cout << mn;\n    return 0;\n}`;
+      } else if (agg === 'sum') {
+        cppCode = `#include <iostream>\nusing namespace std;\n\nint main() {\n    int n, x;\n    long long s = 0;\n    cin >> n;\n    for (int i = 0; i < n; i++) {\n        cin >> x;\n        if (${cppCond}) {\n            s += x;\n        }\n    }\n    cout << s;\n    return 0;\n}`;
+      } else {
+        cppCode = `#include <iostream>\nusing namespace std;\n\nint main() {\n    int n, x, count = 0;\n    cin >> n;\n    for (int i = 0; i < n; i++) {\n        cin >> x;\n        if (${cppCond}) {\n            count++;\n        }\n    }\n    cout << count;\n    return 0;\n}`;
+      }
     } else {
-      cppCode = `#include <iostream>\nusing namespace std;\n\nint main() {\n    int x, count = 0;\n    cin >> x;\n    while (x != 0) {\n        if (${cppCond}) {\n            count++;\n        }\n        cin >> x;\n    }\n    cout << count;\n    return 0;\n}`;
+      if (agg === 'max') {
+        cppCode = `#include <iostream>\nusing namespace std;\n\nint main() {\n    int x, mx = ${cppInit};\n    cin >> x;\n    while (x != 0) {\n        if (${cppCond} && x > mx) {\n            mx = x;\n        }\n        cin >> x;\n    }\n    cout << mx;\n    return 0;\n}`;
+      } else if (agg === 'min') {
+        cppCode = `#include <iostream>\nusing namespace std;\n\nint main() {\n    int x, mn = ${cppInit};\n    cin >> x;\n    while (x != 0) {\n        if (${cppCond} && x < mn) {\n            mn = x;\n        }\n        cin >> x;\n    }\n    cout << mn;\n    return 0;\n}`;
+      } else if (agg === 'sum') {
+        cppCode = `#include <iostream>\nusing namespace std;\n\nint main() {\n    int x;\n    long long s = 0;\n    cin >> x;\n    while (x != 0) {\n        if (${cppCond}) {\n            s += x;\n        }\n        cin >> x;\n    }\n    cout << s;\n    return 0;\n}`;
+      } else {
+        cppCode = `#include <iostream>\nusing namespace std;\n\nint main() {\n    int x, count = 0;\n    cin >> x;\n    while (x != 0) {\n        if (${cppCond}) {\n            count++;\n        }\n        cin >> x;\n    }\n    cout << count;\n    return 0;\n}`;
+      }
     }
   }
 
@@ -3368,7 +3578,18 @@ function generateL2(rng: ReturnType<typeof makeRng>): Task16Data {
   const initDisplay = formatNum(Number(pyInit));
   const condMatchDesc = connective === 'or' ? 'при выполнении хотя бы одного из условий' : 'при выполнении условий';
 
-  if (agg === 'count') {
+  if (isTwoOut) {
+    const hintInitDesc = (a: L2Agg): string => {
+      if (a === 'count') return 'переменная-счётчик count нулём';
+      if (a === 'sum') return 'переменная суммы s нулём';
+      if (a === 'max') return 'переменная максимума mx нулём';
+      return `переменная минимума mn числом ${LIMIT + 1} (заведомо больше любого элемента)`;
+    };
+    const hintNeedsExt = agg === 'max' || agg === 'min' || secondAgg === 'max' || secondAgg === 'min';
+    hint += `Перед циклом инициализируются две переменные: ${hintInitDesc(agg)} и ${hintInitDesc(secondAgg!)}. Обе величины обновляются внутри одного общего блока if ${condMatchDesc}` +
+      (hintNeedsExt ? ' (для поиска максимума или минимума используется дополнительное внутреннее условие x > mx / x < mn, не добавляйте его в заголовок внешнего if)' : '') +
+      `. В конце выводятся оба результата с новой строки в требуемом порядке.`;
+  } else if (agg === 'count') {
     hint += `Переменная-счётчик перед началом цикла инициализируется нулём и увеличивается на единицу ${condMatchDesc}.`;
   } else if (agg === 'sum') {
     hint += `Переменная для накопления суммы перед началом цикла инициализируется нулём и увеличивается на величину текущего числа ${condMatchDesc}.`;
@@ -3392,9 +3613,25 @@ function generateL2(rng: ReturnType<typeof makeRng>): Task16Data {
   let step2 = '';
   let step3 = '';
   let step4 = '';
-  const step5 = '5. Вывести итоговый результат на экран.';
+  let step5 = '5. Вывести итоговый результат на экран.';
 
-  if (kind === 'for') {
+  const varInfoTwo = (a: L2Agg): string => {
+    if (a === 'count') return 'count = 0';
+    if (a === 'sum') return 's = 0';
+    if (a === 'max') return 'mx = 0';
+    return `mn = ${LIMIT + 1}`;
+  };
+  const varNameOnlyTwo = (a: L2Agg): string => (a === 'count' ? 'count' : a === 'sum' ? 's' : a === 'max' ? 'mx' : 'mn');
+
+  if (isTwoOut) {
+    if (kind === 'for') {
+      step1 = `1. Считать количество элементов N и инициализировать две переменные ответа (${varInfoTwo(agg)} и ${varInfoTwo(secondAgg!)}).`;
+      step2 = '2. Организовать цикл от 1 до N для считывания каждого очередного числа.';
+    } else {
+      step1 = `1. Инициализировать две переменные ответа (${varInfoTwo(agg)} и ${varInfoTwo(secondAgg!)}) и считать первое число последовательности.`;
+      step2 = '2. Организовать цикл while, выполняющийся до появления числа 0 (признака окончания ввода).';
+    }
+  } else if (kind === 'for') {
     step1 = `1. Считать количество элементов N и инициализировать переменную ответа (${agg === 'max' || agg === 'min' ? initDisplay : '0'}).`;
     step2 = '2. Организовать цикл от 1 до N для считывания каждого очередного числа.';
   } else {
@@ -3420,11 +3657,19 @@ function generateL2(rng: ReturnType<typeof makeRng>): Task16Data {
     step3 = '3. Внутри цикла проверить одновременное выполнение обоих заданных условий.';
   }
 
-  const actionStr =
-    agg === 'count' ? 'увеличить счётчик на 1' :
-    agg === 'sum' ? 'прибавить число к сумме' :
-    agg === 'max' ? 'обновить максимум при превышении' :
-    'обновить минимум при меньшем значении';
+  const singleActionDesc = (a: L2Agg): string => (
+    a === 'count' ? 'увеличить счётчик на 1' :
+    a === 'sum' ? 'прибавить число к сумме' :
+    a === 'max' ? 'обновить максимум при x > mx' :
+    'обновить минимум при x < mn'
+  );
+
+  const actionStr = isTwoOut
+    ? `внутри одного блока if ${singleActionDesc(agg)} и ${singleActionDesc(secondAgg!)}`
+    : agg === 'count' ? 'увеличить счётчик на 1' :
+      agg === 'sum' ? 'прибавить число к сумме' :
+      agg === 'max' ? 'обновить максимум при превышении' :
+      'обновить минимум при меньшем значении';
 
   const step4CondPrefix = connective === 'or'
     ? 'Если выполнено хотя бы одно из условий'
@@ -3436,38 +3681,55 @@ function generateL2(rng: ReturnType<typeof makeRng>): Task16Data {
     step4 = `4. ${step4CondPrefix}, ${actionStr}, после чего считать следующее число в конце тела цикла.`;
   }
 
+  if (isTwoOut) {
+    step5 = `5. Вывести в первой строке ${varNameOnlyTwo(agg)}, во второй строке — ${varNameOnlyTwo(secondAgg!)}.`;
+  }
+
   let typError = '';
   const hasParity = cond1?.family === 'parity' || cond2?.family === 'parity';
 
-  if (isIntegerMode && agg === 'max') {
-    typError = 'Типичная ошибка: инициализация максимума нулём (mx = 0), из-за чего при последовательности из одних отрицательных чисел программа выведет 0 вместо верного отрицательного максимума.';
-  } else if (isIntegerMode && agg === 'min') {
-    typError = 'Типичная ошибка: инициализация минимума нулём или недостаточно большим числом.';
-  } else if (kind === 'while' || kind === 'radix') {
-    if (agg === 'max' || agg === 'min') {
-      typError = 'Типичная ошибка: поиск экстремума среди всех введённых чисел без учёта условия, а также обработка завершающего нуля как элемента последовательности.';
-    } else {
-      typError = 'Типичная ошибка: считывание числа только внутри цикла, из-за чего теряется первый элемент, или объявление переменной-накопителя внутри цикла.';
+  if (isTwoOut) {
+    typError = 'Типичная ошибка: использование двух отдельных проверок условия (двух разных if) вместо одного, а также вывод обоих значений в одну строку или в обратном порядке.';
+    if (agg === 'max' || agg === 'min' || secondAgg === 'max' || secondAgg === 'min') {
+      typError += ' Кроме того, нельзя добавлять проверку x > mx / x < mn в заголовок общего if — иначе нарушится вычисление второй величины.';
+    }
+    if (kind === 'while') {
+      typError += ' В цикле while важно считать первое число до цикла, а следующее — в конце его тела, чтобы не обработать завершающий ноль.';
+    }
+    if (connective === 'or') {
+      typError += ' При связке «или» все подходящие элементы обрабатываются внутри одного общего условия с or / ||.';
     }
   } else {
-    if (agg === 'max' || agg === 'min') {
-      typError = 'Типичная ошибка: поиск экстремума среди всех введённых чисел с проверкой условия только при выводе результата.';
+    if (isIntegerMode && agg === 'max') {
+      typError = 'Типичная ошибка: инициализация максимума нулём (mx = 0), из-за чего при последовательности из одних отрицательных чисел программа выведет 0 вместо верного отрицательного максимума.';
+    } else if (isIntegerMode && agg === 'min') {
+      typError = 'Типичная ошибка: инициализация минимума нулём или недостаточно большим числом.';
+    } else if (kind === 'while' || kind === 'radix') {
+      if (agg === 'max' || agg === 'min') {
+        typError = 'Типичная ошибка: поиск экстремума среди всех введённых чисел без учёта условия, а также обработка завершающего нуля как элемента последовательности.';
+      } else {
+        typError = 'Типичная ошибка: считывание числа только внутри цикла, из-за чего теряется первый элемент, или объявление переменной-накопителя внутри цикла.';
+      }
     } else {
-      typError = 'Типичная ошибка: объявление переменной-накопителя внутри тела цикла, из-за чего её значение сбрасывается на каждой итерации.';
+      if (agg === 'max' || agg === 'min') {
+        typError = 'Типичная ошибка: поиск экстремума среди всех введённых чисел с проверкой условия только при выводе результата.';
+      } else {
+        typError = 'Типичная ошибка: объявление переменной-накопителя внутри тела цикла, из-за чего её значение сбрасывается на каждой итерации.';
+      }
     }
-  }
 
-  if (connective === 'or') {
-    if (agg === 'sum' || agg === 'count') {
-      typError += ' Также часта ошибка — два отдельных if вместо одного условия с «или»: число, подходящее под оба условия, будет учтено дважды.';
-    } else {
-      const cmpExpr = agg === 'max' ? 'x > mx' : 'x < mn';
-      typError += ` Также часта ошибка — отсутствие скобок вокруг условия с «или» перед проверкой ${cmpExpr}, так как у and приоритет выше, чем у or.`;
+    if (connective === 'or') {
+      if (agg === 'sum' || agg === 'count') {
+        typError += ' Также часта ошибка — два отдельных if вместо одного условия с «или»: число, подходящее под оба условия, будет учтено дважды.';
+      } else {
+        const cmpExpr = agg === 'max' ? 'x > mx' : 'x < mn';
+        typError += ` Также часта ошибка — отсутствие скобок вокруг условия с «или» перед проверкой ${cmpExpr}, так как у and приоритет выше, чем у or.`;
+      }
     }
-  }
 
-  if (isIntegerMode && hasParity) {
-    typError += ' Дополнительно обратите внимание: проверка нечётности вида x % 2 == 1 даёт неверный результат для отрицательных чисел в C++ и Pascal (где -3 % 2 равно -1), используйте x % 2 != 0.';
+    if (isIntegerMode && hasParity) {
+      typError += ' Дополнительно обратите внимание: проверка нечётности вида x % 2 == 1 даёт неверный результат для отрицательных чисел в C++ и Pascal (где -3 % 2 равно -1), используйте x % 2 != 0.';
+    }
   }
 
   const explanation = `Алгоритм решения:\n${step1}\n${step2}\n${step3}\n${step4}\n${step5}\n\n${typError}`;
@@ -3502,6 +3764,7 @@ function generateL2(rng: ReturnType<typeof makeRng>): Task16Data {
       isIntegerMode,
       connective,
       ...(orPairKind ? { orPairKind } : {}),
+      ...(isTwoOut ? { outputMode: 'two' as const, secondAggregation: secondAgg! } : {}),
     }
   };
 }

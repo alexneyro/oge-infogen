@@ -69,7 +69,11 @@ function parseConditionPredicateFromClause(clause: string): (x: number) => boole
 
 function parseNonRadixConditionsFromStatement(statement: string): [(x: number) => boolean, (x: number) => boolean, 'and' | 'or'] {
   const firstPara = statement.split('\n\n')[0];
-  const m = firstPara.match(/(?:которые|которое)\s+(.+?)\s+(и|или)\s+(.+?)\.$/);
+  const cleanedFirstPara = firstPara.replace(
+    /,\s+и\s+(?:сумму этих элементов|наибольшее из таких чисел|наименьшее из таких чисел)\.$/,
+    '.'
+  );
+  const m = cleanedFirstPara.match(/(?:которые|которое)\s+(.+?)\s+(и|или)\s+(.+?)\.$/);
   if (!m) {
     throw new Error(`Could not extract two conditions from statement: "${firstPara}"`);
   }
@@ -208,14 +212,36 @@ describe('Task 16 Level 2 generator & solver invariants', () => {
       const outputsOnly2: number[] = [];
       const outputsAndOnly: number[] = [];
 
+      const isTwoOut = meta.outputMode === 'two';
+      const agg2 = meta.secondAggregation;
+      const outputsCombined2: number[] = [];
+      const outputsOnly1_2: number[] = [];
+      const outputsOnly2_2: number[] = [];
+      const outputsAndOnly2: number[] = [];
+
       for (const tc of d.tests) {
         const nums = parseTestNumbers(d.kind, tc.input);
         const matched = nums.filter(combinedPred);
-        if (d.aggregation === 'max' || d.aggregation === 'min') {
+        if (d.aggregation === 'max' || d.aggregation === 'min' || agg2 === 'max' || agg2 === 'min') {
           expect(matched.length).toBeGreaterThan(0);
         }
         const expectedNum = evaluateAggregation(d.aggregation!, matched);
-        expect(String(expectedNum)).toBe(tc.expected);
+        if (isTwoOut) {
+          expect(meta.isIntegerMode).toBe(false);
+          expect(agg2).toBeDefined();
+          expect(agg2).not.toBe(d.aggregation);
+          const expectedLines = tc.expected.split('\n');
+          expect(expectedLines).toHaveLength(2);
+          const expectedNum2 = evaluateAggregation(agg2!, matched);
+          expect(`${expectedNum}\n${expectedNum2}`).toBe(tc.expected);
+
+          outputsCombined2.push(expectedNum2);
+          outputsOnly1_2.push(evaluateAggregation(agg2!, nums.filter(pred1)));
+          outputsOnly2_2.push(evaluateAggregation(agg2!, nums.filter(pred2)));
+          outputsAndOnly2.push(evaluateAggregation(agg2!, nums.filter(andPred)));
+        } else {
+          expect(String(expectedNum)).toBe(tc.expected);
+        }
 
         outputsCombined.push(expectedNum);
         outputsOnly1.push(evaluateAggregation(d.aggregation!, nums.filter(pred1)));
@@ -230,6 +256,13 @@ describe('Task 16 Level 2 generator & solver invariants', () => {
       if (connective === 'or') {
         const andRedundant = outputsAndOnly.every((v, idx) => v === outputsCombined[idx]);
         expect(andRedundant).toBe(false);
+      }
+      if (isTwoOut) {
+        expect(outputsOnly1_2.every((v, idx) => v === outputsCombined2[idx])).toBe(false);
+        expect(outputsOnly2_2.every((v, idx) => v === outputsCombined2[idx])).toBe(false);
+        if (connective === 'or') {
+          expect(outputsAndOnly2.every((v, idx) => v === outputsCombined2[idx])).toBe(false);
+        }
       }
     }
 
@@ -247,7 +280,7 @@ describe('Task 16 Level 2 generator & solver invariants', () => {
     const pickWhere = (pred: (d: Task16Data) => boolean, maxToAdd = 3) => {
       let added = 0;
       for (const d of generated) {
-        if (added >= maxToAdd) break;
+        if (selected.length >= 30 || added >= maxToAdd) break;
         if (selected.includes(d)) continue;
         if (pred(d)) {
           selected.push(d);
@@ -256,9 +289,10 @@ describe('Task 16 Level 2 generator & solver invariants', () => {
       }
     };
 
+    pickWhere((d) => d.meta?.outputMode === 'two', 3);
     pickWhere((d) => d.meta?.connective === 'or' && d.meta?.orPairKind === 'div_div', 2);
     pickWhere((d) => d.meta?.connective === 'or' && d.meta?.orPairKind === 'compare_range', 2);
-    pickWhere((d) => d.meta?.connective === 'or', 4);
+    pickWhere((d) => d.meta?.connective === 'or', 2);
     pickWhere((d) => Boolean(d.meta?.negatedFlags?.some(Boolean)) && Boolean(d.meta?.families?.includes('divisibility')), 3);
     pickWhere((d) => Boolean(d.meta?.negatedFlags?.some(Boolean)) && Boolean(d.meta?.families?.includes('ends_digit')), 3);
     pickWhere((d) => Boolean(d.meta?.isIntegerMode) && d.aggregation === 'max', 3);
@@ -266,7 +300,7 @@ describe('Task 16 Level 2 generator & solver invariants', () => {
     pickWhere((d) => Boolean(d.meta?.isIntegerMode) && (d.aggregation === 'sum' || d.aggregation === 'count'), 3);
     pickWhere((d) => d.kind === 'radix', 2);
     pickWhere((d) => Boolean(d.meta?.families?.includes('digit_count')), 3);
-    pickWhere((d) => Boolean(d.meta?.families?.includes('ends_digit')) && !d.meta?.negatedFlags?.some(Boolean), 2);
+    pickWhere((d) => Boolean(d.meta?.families?.includes('ends_digit')) && !d.meta?.negatedFlags?.some(Boolean), 1);
     for (const d of generated) {
       if (selected.length >= 30) break;
       if (!selected.includes(d)) selected.push(d);
@@ -335,6 +369,7 @@ describe('Task 16 Level 2 generator & solver invariants', () => {
 
     for (const d of generated) {
       if (d.meta?.connective !== 'or') continue;
+      if (d.meta?.outputMode === 'two') continue;
       if (d.aggregation !== 'max' && d.aggregation !== 'min') continue;
       orMaxMinCount++;
 
@@ -360,5 +395,30 @@ describe('Task 16 Level 2 generator & solver invariants', () => {
     }
 
     expect(orMaxMinCount).toBeGreaterThan(0);
+  });
+
+  it('keeps L2 two-output share within bounds and enforces two-line format across 300 L2 seeds', () => {
+    let twoCount = 0;
+
+    for (const d of generated) {
+      if (d.meta?.isIntegerMode || d.kind === 'radix') {
+        expect(d.meta?.outputMode).not.toBe('two');
+      }
+      if (d.meta?.outputMode === 'two') {
+        twoCount++;
+        expect(d.kind).not.toBe('radix');
+        expect(d.meta.isIntegerMode).toBe(false);
+        expect(d.meta.secondAggregation).toBeDefined();
+        expect(d.meta.secondAggregation).not.toBe(d.aggregation);
+        for (const tc of d.tests) {
+          const newlines = tc.expected.match(/\n/g) ?? [];
+          expect(newlines).toHaveLength(1);
+        }
+      }
+    }
+
+    const share = twoCount / SEEDS_COUNT;
+    expect(share).toBeGreaterThanOrEqual(0.02);
+    expect(share).toBeLessThanOrEqual(0.1);
   });
 });
