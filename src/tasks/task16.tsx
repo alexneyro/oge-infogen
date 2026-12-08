@@ -47,6 +47,8 @@ export interface Task16DiagnosticMeta {
   orPairKind?: 'diff_families' | 'div_div' | 'compare_range';
   outputMode?: 'single' | 'two';
   secondAggregation?: 'sum' | 'count' | 'max' | 'min';
+  inputMode?: 'n_for' | 'sentinel_zero' | 'fixed_k';
+  fixedK?: number;
 }
 
 export interface Task16Data {
@@ -981,7 +983,7 @@ function Task16Component({
                       <Td className="text-left whitespace-pre font-mono text-xs">
                         {test.input}
                       </Td>
-                      <Td className="text-left font-mono text-xs font-bold !text-emerald-600 dark:!text-emerald-400">
+                      <Td className="text-left font-mono text-xs font-bold whitespace-pre-line !text-emerald-600 dark:!text-emerald-400">
                         {test.expected}
                       </Td>
                     </tr>
@@ -1090,6 +1092,29 @@ function formatNum(x: number): string {
     return '−' + Math.abs(x);
   }
   return String(x);
+}
+
+function toAfterIsSingular(cond: Condition): string {
+  const s = cond.textSingular;
+  if (s.startsWith('является ')) return s.slice('является '.length);
+  if (s === 'чётно') return 'чётным';
+  if (s === 'нечётно') return 'нечётным';
+  if (s.startsWith('кратно ')) return 'кратным ' + s.slice('кратно '.length);
+  if (s.startsWith('не кратно ')) return 'не кратным ' + s.slice('не кратно '.length);
+  if (s.startsWith('оканчивается ')) return 'оканчивающимся ' + s.slice('оканчивается '.length);
+  if (s.startsWith('не оканчивается ')) return 'не оканчивающимся ' + s.slice('не оканчивается '.length);
+  if (s.startsWith('строго больше ')) return 'строго большим ' + s.slice('строго больше '.length);
+  if (s.startsWith('строго меньше ')) return 'строго меньшим ' + s.slice('строго меньше '.length);
+  if (s.startsWith('не меньше ')) return 'не меньшим ' + s.slice('не меньше '.length);
+  if (s.startsWith('не превышает ')) return 'не превышающим ' + s.slice('не превышает '.length);
+  return s;
+}
+
+function formatSingularCondPair(c1: Condition, c2: Condition, connWord: string): string {
+  if (c1.textSingular.startsWith('является ')) {
+    return `которое ${c1.textSingular} ${connWord} ${toAfterIsSingular(c2)}`;
+  }
+  return `которое ${c1.textSingular} ${connWord} ${c2.textSingular}`;
 }
 
 function indentCode(code: string | undefined, spaces: number): string {
@@ -3251,18 +3276,322 @@ function generateL2(rng: ReturnType<typeof makeRng>): Task16Data {
     }
   }
 
+  const L2_FIXED_K_PROB = 0.10;
+  const FIXED_K_CANDIDATES = [5, 6, 7, 8, 10, 12];
+  let fixedK: number | null = null;
+
+  const buildFixedKSuite = (kVal: number, ctx1: CondContext, ctx2?: CondContext | null): number[][] | null => {
+    const a1 = ctx1.agg;
+    const a2 = ctx2?.agg ?? null;
+    const hasMax = a1 === 'max' || a2 === 'max';
+    const hasMin = a1 === 'min' || a2 === 'min';
+    const { matching, nonMatching, combinedTest, poolA, poolB, poolBoth } = ctx1;
+
+    const pickM = () => safePick(matching, rng);
+    const pickNM = () => safePick(nonMatching, rng);
+    const pickA = () => safePick(poolA, rng);
+    const pickB = () => safePick(poolB, rng);
+    const pickBoth = () => safePick(poolBoth, rng);
+
+    const fillToLen = (arr: number[], filler: () => number | null): number[] | null => {
+      while (arr.length < kVal) {
+        const v = filler();
+        if (v === null) return null;
+        arr.push(v);
+      }
+      return arr;
+    };
+
+    let suite: number[][] | null = null;
+
+    if (ctx1.connective === 'or') {
+      // test1: sample test
+      const a1El = pickA();
+      const b1El = pickB();
+      const nm1El = pickNM();
+      if (a1El === null || b1El === null || nm1El === null) return null;
+      const test1: number[] = [a1El, nm1El, b1El];
+      if (poolBoth.length > 0 && test1.length < kVal) {
+        const bt1 = pickBoth();
+        if (bt1 !== null) test1.push(bt1);
+      }
+      if (!fillToLen(test1, () => (rng.pick([true, false]) ? pickM() : pickNM()))) return null;
+
+      // test2: all matching
+      const a2El = pickA();
+      const b2El = pickB();
+      if (a2El === null || b2El === null) return null;
+      const test2: number[] = [a2El, b2El];
+      if (poolBoth.length > 0 && test2.length < kVal) {
+        const bt2 = pickBoth();
+        if (bt2 !== null) test2.push(bt2);
+      }
+      if (!fillToLen(test2, pickM)) return null;
+
+      // test3: anti-c2 and anti-AND (only poolA + nonMatching)
+      const candPoolA = (!hasMax && !hasMin) ? poolA.filter((x) => Math.abs(x) > 10) : poolA;
+      const keyA = safePick(candPoolA, rng);
+      if (keyA === null) return null;
+      const test3: number[] = [keyA];
+      if (hasMax && test3.length < kVal) {
+        const higherNM = nonMatching.filter((x) => x > keyA);
+        const nmTrap = higherNM.length > 0 ? safePick(higherNM, rng) : pickNM();
+        if (nmTrap === null) return null;
+        test3.push(nmTrap);
+      }
+      if (hasMin && test3.length < kVal) {
+        const lowerNM = nonMatching.filter((x) => x < keyA);
+        const nmTrap = lowerNM.length > 0 ? safePick(lowerNM, rng) : pickNM();
+        if (nmTrap === null) return null;
+        test3.push(nmTrap);
+      }
+      if (!fillToLen(test3, () => ((!hasMax && !hasMin && rng.pick([true, false])) ? safePick(candPoolA, rng) : pickNM()))) return null;
+
+      // test4: short-like boundary with 1 matching (from poolBoth if non-empty) + kVal-1 nonMatching
+      const m4 = poolBoth.length > 0 ? pickBoth() : pickM();
+      if (m4 === null) return null;
+      const test4: number[] = [m4];
+      if (!fillToLen(test4, pickNM)) return null;
+
+      // test5: anti-c1 and anti-AND (only poolB + nonMatching)
+      const candPoolB = (!hasMax && !hasMin) ? poolB.filter((x) => Math.abs(x) > 10) : poolB;
+      const keyB = safePick(candPoolB, rng);
+      if (keyB === null) return null;
+      const test5: number[] = [keyB];
+      if (hasMax && test5.length < kVal) {
+        const higherNM = nonMatching.filter((x) => x > keyB);
+        const nmTrap = higherNM.length > 0 ? safePick(higherNM, rng) : pickNM();
+        if (nmTrap === null) return null;
+        test5.push(nmTrap);
+      }
+      if (hasMin && test5.length < kVal) {
+        const lowerNM = nonMatching.filter((x) => x < keyB);
+        const nmTrap = lowerNM.length > 0 ? safePick(lowerNM, rng) : pickNM();
+        if (nmTrap === null) return null;
+        test5.push(nmTrap);
+      }
+      if (!fillToLen(test5, () => ((!hasMax && !hasMin && rng.pick([true, false])) ? safePick(candPoolB, rng) : pickNM()))) return null;
+
+      suite = [
+        rng.shuffle(test1),
+        rng.shuffle(test2),
+        rng.shuffle(test3),
+        rng.shuffle(test4),
+        rng.shuffle(test5),
+      ];
+
+      if (!ctx2 && (a1 === 'max' || a1 === 'min')) {
+        const c1Test = ctx1.cond1!.test;
+        const c2Test = ctx1.cond2!.test;
+        const isMax = a1 === 'max';
+
+        const mutatesWithoutParens = (nums: number[]): boolean => {
+          const trueVal = calcWithCond(nums, combinedTest, ctx1);
+          let res = isMax ? 0 : ctx1.LIMIT + 1;
+          for (const x of nums) {
+            if (c1Test(x) || (c2Test(x) && (isMax ? x > res : x < res))) {
+              res = x;
+            }
+          }
+          return res !== trueVal;
+        };
+
+        if (!suite.slice(1).some(mutatesWithoutParens)) {
+          const t2 = [...suite[1]];
+          const trueExt = isMax ? Math.max(...t2) : Math.min(...t2);
+          const existingIdx = t2.findIndex((x) => c1Test(x) && (isMax ? x < trueExt : x > trueExt));
+          if (existingIdx !== -1) {
+            const [worseEl] = t2.splice(existingIdx, 1);
+            t2.push(worseEl);
+            suite[1] = t2;
+          } else {
+            const poolACount = t2.filter((x) => c1Test(x) && !c2Test(x)).length;
+            const poolBCount = t2.filter((x) => !c1Test(x) && c2Test(x)).length;
+            const poolBothCount = t2.filter((x) => c1Test(x) && c2Test(x)).length;
+            const trueExtCount = t2.filter((x) => x === trueExt).length;
+            const isProtected = (x: number): boolean => {
+              if (x === trueExt && trueExtCount <= 1) return true;
+              if (c1Test(x) && !c2Test(x) && poolACount <= 1) return true;
+              if (!c1Test(x) && c2Test(x) && poolBCount <= 1) return true;
+              if (poolBoth.length > 0 && c1Test(x) && c2Test(x) && poolBothCount <= 1) return true;
+              return false;
+            };
+            const worseC1Candidates = matching.filter((x) => c1Test(x) && (isMax ? x < trueExt : x > trueExt));
+            const repIdx = t2.findIndex((x) => !isProtected(x));
+            if (worseC1Candidates.length > 0 && repIdx !== -1) {
+              const worseEl = safePick(worseC1Candidates, rng);
+              if (worseEl === null) return null;
+              t2.splice(repIdx, 1);
+              t2.push(worseEl);
+              suite[1] = t2;
+            } else {
+              const trueExtInPoolA = c1Test(trueExt) && !c2Test(trueExt);
+              const betterSamePool = (trueExtInPoolA ? poolA : poolBoth).filter((x) => isMax ? x > trueExt : x < trueExt);
+              const betterFallback = matching.filter((x) => c1Test(x) && (isMax ? x > trueExt : x < trueExt));
+              const betterEl = safePick(betterSamePool.length > 0 ? betterSamePool : betterFallback, rng);
+              const extIdx = t2.indexOf(trueExt);
+              if (betterEl === null || extIdx === -1) return null;
+              t2[extIdx] = betterEl;
+              const repIdx2 = t2.findIndex((x, i) => i !== extIdx && !isProtected(x));
+              if (repIdx2 === -1) return null;
+              t2.splice(repIdx2, 1);
+              t2.push(trueExt);
+              suite[1] = t2;
+            }
+          }
+          if (!mutatesWithoutParens(suite[1])) return null;
+        }
+      }
+    } else {
+      // connective === 'and'
+      // test1: sample test (strictly has >= 1 M and >= 1 NM)
+      const m1 = pickM();
+      const nm1 = pickNM();
+      if (m1 === null || nm1 === null) return null;
+      const test1: number[] = [m1, nm1];
+      if (!fillToLen(test1, () => (rng.pick([true, false]) ? pickM() : pickNM()))) return null;
+
+      // test2: all matching
+      const test2: number[] = [];
+      if (!fillToLen(test2, pickM)) return null;
+
+      // test3: mixed M/NM + contenderA from poolA
+      const m3 = pickM();
+      const nm3 = pickNM();
+      if (m3 === null || nm3 === null) return null;
+      const test3: number[] = [m3, nm3];
+      const baseTarget3 = Math.max(2, kVal - (hasMax && hasMin ? 2 : 1));
+      while (test3.length < baseTarget3) {
+        const v = test3.length % 2 === 0 ? pickM() : pickNM();
+        if (v === null) return null;
+        test3.push(v);
+      }
+      const maxCtx3: CondContext = a1 === 'max' ? ctx1 : (ctx2 && a2 === 'max' ? ctx2 : ctx1);
+      const minCtx3: CondContext = a1 === 'min' ? ctx1 : (ctx2 && a2 === 'min' ? ctx2 : ctx1);
+      if (hasMax && hasMin) {
+        const ansMax = calcWithCond(test3, combinedTest, maxCtx3);
+        const ansMin = calcWithCond(test3, combinedTest, minCtx3);
+        const candMaxA = poolA.filter((x) => x > ansMax);
+        const candMinA = poolA.filter((x) => x < ansMin);
+        const contMaxA = candMaxA.length > 0 ? safePick(candMaxA, rng) : pickA();
+        const contMinA = candMinA.length > 0 ? safePick(candMinA, rng) : pickA();
+        if (contMaxA === null || contMinA === null) return null;
+        test3.push(contMaxA, contMinA);
+      } else {
+        const ans3 = calcWithCond(test3, combinedTest, hasMax ? maxCtx3 : hasMin ? minCtx3 : ctx1);
+        const candPoolA = hasMax
+          ? poolA.filter((x) => x > ans3)
+          : hasMin
+            ? poolA.filter((x) => x < ans3)
+            : poolA.filter((x) => Math.abs(x) > 10);
+        const contA = safePick(candPoolA, rng);
+        if (contA === null) return null;
+        test3.push(contA);
+      }
+
+      // test4: 1 matching + kVal-1 nonMatching
+      const m4 = pickM();
+      if (m4 === null) return null;
+      const test4: number[] = [m4];
+      if (!fillToLen(test4, pickNM)) return null;
+
+      // test5: specialized test with trap NM (for max/min) and contenderB from poolB
+      const test5: number[] = [];
+      if (!hasMax && !hasMin) {
+        const contB = safePick(poolB.filter((x) => Math.abs(x) > 10), rng);
+        if (contB === null) return null;
+        test5.push(contB);
+        if (!fillToLen(test5, pickNM)) return null;
+      } else {
+        const m5 = pickM();
+        if (m5 === null) return null;
+        test5.push(m5);
+        if (hasMax) {
+          const greaterNM = nonMatching.filter((nm) => nm > m5);
+          const nmTrap = greaterNM.length > 0 ? safePick(greaterNM, rng) : pickNM();
+          if (nmTrap === null) return null;
+          test5.push(nmTrap);
+          const candMaxB = poolB.filter((x) => x > m5);
+          const contMaxB = candMaxB.length > 0 ? safePick(candMaxB, rng) : pickB();
+          if (contMaxB === null) return null;
+          test5.push(contMaxB);
+        }
+        if (hasMin && test5.length < kVal) {
+          const smallerNM = nonMatching.filter((nm) => nm < m5);
+          const nmTrap = smallerNM.length > 0 ? safePick(smallerNM, rng) : pickNM();
+          if (nmTrap === null) return null;
+          test5.push(nmTrap);
+          if (test5.length < kVal) {
+            const candMinB = poolB.filter((x) => x < m5);
+            const contMinB = candMinB.length > 0 ? safePick(candMinB, rng) : pickB();
+            if (contMinB === null) return null;
+            test5.push(contMinB);
+          }
+        }
+        if (!fillToLen(test5, pickNM)) return null;
+      }
+
+      suite = [
+        rng.shuffle(test1),
+        rng.shuffle(test2),
+        rng.shuffle(test3),
+        rng.shuffle(test4),
+        rng.shuffle(test5),
+      ];
+    }
+
+    if (!suite || suite.some((tc) => tc.length !== kVal)) return null;
+    if (hasMax || hasMin) {
+      for (const tc of suite) {
+        if (tc.filter(combinedTest).length === 0) return null;
+      }
+    }
+    if (!checkSignificance(suite, ctx1)) return null;
+    if (ctx2 && !checkSignificance(suite, ctx2)) return null;
+    return suite;
+  };
+
+  // Separate rng roll after AND/OR & two-output paths so all non-fixedK RNG paths remain byte-identical
+  if (finalCtx && finalSuite && !anyFallbackUsed && finalCtx.kind !== 'radix' && !finalCtx.isIntegerMode) {
+    if (rng.next() < L2_FIXED_K_PROB) {
+      const ctxForFixed: CondContext = { ...finalCtx, kind: 'for' };
+      const ctx2ForFixed: CondContext | null = secondAgg !== null ? { ...ctxForFixed, agg: secondAgg } : null;
+      const startKIdx = rng.int(0, FIXED_K_CANDIDATES.length - 1);
+      for (let kOffset = 0; kOffset < FIXED_K_CANDIDATES.length; kOffset++) {
+        const kCand = FIXED_K_CANDIDATES[(startKIdx + kOffset) % FIXED_K_CANDIDATES.length];
+        let chosenKSuite: number[][] | null = null;
+        for (let attempt = 0; attempt < 25; attempt++) {
+          const candSuite = buildFixedKSuite(kCand, ctxForFixed, ctx2ForFixed);
+          if (candSuite) {
+            chosenKSuite = candSuite;
+            break;
+          }
+        }
+        if (chosenKSuite) {
+          finalCtx = ctxForFixed;
+          finalSuite = chosenKSuite;
+          fixedK = kCand;
+          break;
+        }
+      }
+    }
+  }
+
   // Safety net if finalSuite is still null
   if (!finalSuite || !finalCtx) {
     throw new Error('Failed to generate valid test suite for Task 16 L2');
   }
 
   const { kind, agg, connective, orPairKind, isIntegerMode, LIMIT, NMAX, radixP, radixM, radixD, radixDStr, cond1, cond2 } = finalCtx;
+  const isFixedK = fixedK !== null;
   const isTwoOut = secondAgg !== null;
   const ctxSecond: CondContext | null = isTwoOut ? { ...finalCtx, agg: secondAgg! } : null;
 
   const tests = finalSuite.map((nums) => {
     let inputStr = '';
-    if (kind === 'for') {
+    if (isFixedK) {
+      inputStr = nums.join('\n');
+    } else if (kind === 'for') {
       inputStr = `${nums.length}\n${nums.join('\n')}`;
     } else {
       inputStr = `${nums.join('\n')}\n0`;
@@ -3325,16 +3654,18 @@ function generateL2(rng: ReturnType<typeof makeRng>): Task16Data {
   if (kind === 'for') {
     const condRelStr = (agg === 'count' || agg === 'sum')
       ? `которые ${cond1!.textPlural} ${connWord} ${cond2!.textPlural}`
-      : `которое ${cond1!.textSingular} ${connWord} ${cond2!.textSingular}`;
+      : formatSingularCondPair(cond1!, cond2!, connWord);
     const limStr = isIntegerMode ? `по модулю не превышающих ${LIMIT}` : `не превышающих ${LIMIT}`;
     p1 = isTwoOut
       ? `Напишите программу, которая определяет ${aggMain} последовательности ${seqTypeStr} чисел, ${condRelStr}, ${secondClauseTwo}.`
       : `Напишите программу, которая определяет ${aggMain} последовательности ${seqTypeStr} чисел, ${condRelStr}.`;
-    p2 = `Программа получает на вход число N (1 ≤ N ≤ ${NMAX}), а затем N ${seqTypeStr} чисел, ${limStr}, каждое с новой строки.`;
+    p2 = isFixedK
+      ? `Программа получает на вход ${fixedK} ${seqTypeStr} чисел, ${limStr}, каждое с новой строки.`
+      : `Программа получает на вход число N (1 ≤ N ≤ ${NMAX}), а затем N ${seqTypeStr} чисел, ${limStr}, каждое с новой строки.`;
   } else if (kind === 'while') {
     const condRelStr = (agg === 'count' || agg === 'sum')
       ? `которые ${cond1!.textPlural} ${connWord} ${cond2!.textPlural}`
-      : `которое ${cond1!.textSingular} ${connWord} ${cond2!.textSingular}`;
+      : formatSingularCondPair(cond1!, cond2!, connWord);
     const limStr = isIntegerMode ? `по модулю не превышающие ${LIMIT}` : `не превышающие ${LIMIT}`;
     p1 = isTwoOut
       ? `Напишите программу, которая определяет ${aggMain} последовательности ${seqTypeStr} чисел, ${condRelStr}, ${secondClauseTwo}.`
@@ -3385,7 +3716,9 @@ function generateL2(rng: ReturnType<typeof makeRng>): Task16Data {
       return '        if x < mn:\n            mn = x';
     }).join('\n');
 
-    if (kind === 'for') {
+    if (isFixedK) {
+      pyCode = `${pyInits}\nfor _ in range(${fixedK}):\n    x = int(input())\n    if ${pyCondTwo}:\n${pyUpdates}\nprint(${v1})\nprint(${v2})`;
+    } else if (kind === 'for') {
       pyCode = `n = int(input())\n${pyInits}\nfor _ in range(n):\n    x = int(input())\n    if ${pyCondTwo}:\n${pyUpdates}\nprint(${v1})\nprint(${v2})`;
     } else {
       pyCode = `x = int(input())\n${pyInits}\nwhile x != 0:\n    if ${pyCondTwo}:\n${pyUpdates}\n    x = int(input())\nprint(${v1})\nprint(${v2})`;
@@ -3394,7 +3727,7 @@ function generateL2(rng: ReturnType<typeof makeRng>): Task16Data {
     const intAggs = pairAggs.filter((a) => a !== 'sum');
     const hasSum = pairAggs.includes('sum');
 
-    const pasIntVars = [...(kind === 'for' ? ['n', 'i', 'x'] : ['x']), ...intAggs.map(varNameOf)];
+    const pasIntVars = [...(isFixedK ? ['i', 'x'] : kind === 'for' ? ['n', 'i', 'x'] : ['x']), ...intAggs.map(varNameOf)];
     const pasVarDecl = `var ${pasIntVars.join(', ')}: integer;` + (hasSum ? '\n  s: int64;' : '');
     const pasInits = pairAggs.map((a) => `  ${varNameOf(a)} := ${initValOf(a)};`).join('\n');
     const pasUpdates = pairAggs.map((a) => {
@@ -3404,14 +3737,16 @@ function generateL2(rng: ReturnType<typeof makeRng>): Task16Data {
       return '      if x < mn then\n        mn := x;';
     }).join('\n');
 
-    if (kind === 'for') {
+    if (isFixedK) {
+      pasCode = `${pasVarDecl}\nbegin\n${pasInits}\n  for i := 1 to ${fixedK} do\n  begin\n    readln(x);\n    if ${pasCondTwo} then\n    begin\n${pasUpdates}\n    end;\n  end;\n  writeln(${v1});\n  writeln(${v2});\nend.`;
+    } else if (kind === 'for') {
       pasCode = `${pasVarDecl}\nbegin\n  readln(n);\n${pasInits}\n  for i := 1 to n do\n  begin\n    readln(x);\n    if ${pasCondTwo} then\n    begin\n${pasUpdates}\n    end;\n  end;\n  writeln(${v1});\n  writeln(${v2});\nend.`;
     } else {
       pasCode = `${pasVarDecl}\nbegin\n  readln(x);\n${pasInits}\n  while x <> 0 do\n  begin\n    if ${pasCondTwo} then\n    begin\n${pasUpdates}\n    end;\n    readln(x);\n  end;\n  writeln(${v1});\n  writeln(${v2});\nend.`;
     }
 
     const cppIntDecls = [
-      ...(kind === 'for' ? ['n', 'x'] : ['x']),
+      ...(isFixedK ? ['x'] : kind === 'for' ? ['n', 'x'] : ['x']),
       ...intAggs.map((a) => `${varNameOf(a)} = ${initValOf(a)}`),
     ];
     const cppVarDecl = `    int ${cppIntDecls.join(', ')};` + (hasSum ? '\n    long long s = 0;' : '');
@@ -3422,7 +3757,9 @@ function generateL2(rng: ReturnType<typeof makeRng>): Task16Data {
       return '            if (x < mn) mn = x;';
     }).join('\n');
 
-    if (kind === 'for') {
+    if (isFixedK) {
+      cppCode = `#include <iostream>\nusing namespace std;\n\nint main() {\n${cppVarDecl}\n    for (int i = 0; i < ${fixedK}; i++) {\n        cin >> x;\n        if (${cppCondTwo}) {\n${cppUpdates}\n        }\n    }\n    cout << ${v1} << endl << ${v2};\n    return 0;\n}`;
+    } else if (kind === 'for') {
       cppCode = `#include <iostream>\nusing namespace std;\n\nint main() {\n${cppVarDecl}\n    cin >> n;\n    for (int i = 0; i < n; i++) {\n        cin >> x;\n        if (${cppCondTwo}) {\n${cppUpdates}\n        }\n    }\n    cout << ${v1} << endl << ${v2};\n    return 0;\n}`;
     } else {
       cppCode = `#include <iostream>\nusing namespace std;\n\nint main() {\n${cppVarDecl}\n    cin >> x;\n    while (x != 0) {\n        if (${cppCondTwo}) {\n${cppUpdates}\n        }\n        cin >> x;\n    }\n    cout << ${v1} << endl << ${v2};\n    return 0;\n}`;
@@ -3482,7 +3819,17 @@ function generateL2(rng: ReturnType<typeof makeRng>): Task16Data {
     }
 
     // Python solution
-    if (kind === 'for') {
+    if (isFixedK) {
+      if (agg === 'count') {
+        pyCode = `count = 0\nfor _ in range(${fixedK}):\n    x = int(input())\n    if ${pyCond}:\n        count += 1\nprint(count)`;
+      } else if (agg === 'sum') {
+        pyCode = `s = 0\nfor _ in range(${fixedK}):\n    x = int(input())\n    if ${pyCond}:\n        s += x\nprint(s)`;
+      } else if (agg === 'max') {
+        pyCode = `mx = ${pyInit}\nfor _ in range(${fixedK}):\n    x = int(input())\n    if ${pyCond} and x > mx:\n        mx = x\nprint(mx)`;
+      } else {
+        pyCode = `mn = ${pyInit}\nfor _ in range(${fixedK}):\n    x = int(input())\n    if ${pyCond} and x < mn:\n        mn = x\nprint(mn)`;
+      }
+    } else if (kind === 'for') {
       if (agg === 'count') {
         pyCode = `n = int(input())\ncount = 0\nfor _ in range(n):\n    x = int(input())\n    if ${pyCond}:\n        count += 1\nprint(count)`;
       } else if (agg === 'sum') {
@@ -3505,7 +3852,17 @@ function generateL2(rng: ReturnType<typeof makeRng>): Task16Data {
     }
 
     // Pascal solution
-    if (kind === 'for') {
+    if (isFixedK) {
+      if (agg === 'max') {
+        pasCode = `var i, x, mx: integer;\nbegin\n  mx := ${pasInit};\n  for i := 1 to ${fixedK} do\n  begin\n    readln(x);\n    if (${pasCond}) and (x > mx) then\n      mx := x;\n  end;\n  writeln(mx);\nend.`;
+      } else if (agg === 'min') {
+        pasCode = `var i, x, mn: integer;\nbegin\n  mn := ${pasInit};\n  for i := 1 to ${fixedK} do\n  begin\n    readln(x);\n    if (${pasCond}) and (x < mn) then\n      mn := x;\n  end;\n  writeln(mn);\nend.`;
+      } else if (agg === 'sum') {
+        pasCode = `var i, x: integer;\n  s: int64;\nbegin\n  s := 0;\n  for i := 1 to ${fixedK} do\n  begin\n    readln(x);\n    if ${pasCond} then\n      s := s + x;\n  end;\n  writeln(s);\nend.`;
+      } else {
+        pasCode = `var i, x, count: integer;\nbegin\n  count := 0;\n  for i := 1 to ${fixedK} do\n  begin\n    readln(x);\n    if ${pasCond} then\n      count := count + 1;\n  end;\n  writeln(count);\nend.`;
+      }
+    } else if (kind === 'for') {
       if (agg === 'max') {
         pasCode = `var n, i, x, mx: integer;\nbegin\n  readln(n);\n  mx := ${pasInit};\n  for i := 1 to n do\n  begin\n    readln(x);\n    if (${pasCond}) and (x > mx) then\n      mx := x;\n  end;\n  writeln(mx);\nend.`;
       } else if (agg === 'min') {
@@ -3528,7 +3885,17 @@ function generateL2(rng: ReturnType<typeof makeRng>): Task16Data {
     }
 
     // C++ solution
-    if (kind === 'for') {
+    if (isFixedK) {
+      if (agg === 'max') {
+        cppCode = `#include <iostream>\nusing namespace std;\n\nint main() {\n    int x, mx = ${cppInit};\n    for (int i = 0; i < ${fixedK}; i++) {\n        cin >> x;\n        if (${cppCond} && x > mx) {\n            mx = x;\n        }\n    }\n    cout << mx;\n    return 0;\n}`;
+      } else if (agg === 'min') {
+        cppCode = `#include <iostream>\nusing namespace std;\n\nint main() {\n    int x, mn = ${cppInit};\n    for (int i = 0; i < ${fixedK}; i++) {\n        cin >> x;\n        if (${cppCond} && x < mn) {\n            mn = x;\n        }\n    }\n    cout << mn;\n    return 0;\n}`;
+      } else if (agg === 'sum') {
+        cppCode = `#include <iostream>\nusing namespace std;\n\nint main() {\n    int x;\n    long long s = 0;\n    for (int i = 0; i < ${fixedK}; i++) {\n        cin >> x;\n        if (${cppCond}) {\n            s += x;\n        }\n    }\n    cout << s;\n    return 0;\n}`;
+      } else {
+        cppCode = `#include <iostream>\nusing namespace std;\n\nint main() {\n    int x, count = 0;\n    for (int i = 0; i < ${fixedK}; i++) {\n        cin >> x;\n        if (${cppCond}) {\n            count++;\n        }\n    }\n    cout << count;\n    return 0;\n}`;
+      }
+    } else if (kind === 'for') {
       if (agg === 'max') {
         cppCode = `#include <iostream>\nusing namespace std;\n\nint main() {\n    int n, x, mx = ${cppInit};\n    cin >> n;\n    for (int i = 0; i < n; i++) {\n        cin >> x;\n        if (${cppCond} && x > mx) {\n            mx = x;\n        }\n    }\n    cout << mx;\n    return 0;\n}`;
       } else if (agg === 'min') {
@@ -3559,7 +3926,9 @@ function generateL2(rng: ReturnType<typeof makeRng>): Task16Data {
 
   // Hint text
   let hint = '';
-  if (kind === 'for') {
+  if (isFixedK) {
+    hint += `Так как количество чисел известно заранее (${fixedK}), цикл выполняется ровно ${fixedK} раз, при этом само число ${fixedK} из входных данных считывать не нужно. `;
+  } else if (kind === 'for') {
     hint += `Сначала считывается количество чисел N, после чего в цикле от 1 до N поочерёдно обрабатывается каждое введённое число. `;
   } else {
     hint += `Так как признаком окончания ввода служит ноль, первое число считывается до цикла, а каждое следующее — в конце его тела. `;
@@ -3624,13 +3993,19 @@ function generateL2(rng: ReturnType<typeof makeRng>): Task16Data {
   const varNameOnlyTwo = (a: L2Agg): string => (a === 'count' ? 'count' : a === 'sum' ? 's' : a === 'max' ? 'mx' : 'mn');
 
   if (isTwoOut) {
-    if (kind === 'for') {
+    if (isFixedK) {
+      step1 = `1. Инициализировать две переменные ответа (${varInfoTwo(agg)} и ${varInfoTwo(secondAgg!)}).`;
+      step2 = `2. Организовать цикл ровно на ${fixedK} повторений (от 1 до ${fixedK}) для считывания каждого очередного числа (количество чисел во входных данных отдельно не задано).`;
+    } else if (kind === 'for') {
       step1 = `1. Считать количество элементов N и инициализировать две переменные ответа (${varInfoTwo(agg)} и ${varInfoTwo(secondAgg!)}).`;
       step2 = '2. Организовать цикл от 1 до N для считывания каждого очередного числа.';
     } else {
       step1 = `1. Инициализировать две переменные ответа (${varInfoTwo(agg)} и ${varInfoTwo(secondAgg!)}) и считать первое число последовательности.`;
       step2 = '2. Организовать цикл while, выполняющийся до появления числа 0 (признака окончания ввода).';
     }
+  } else if (isFixedK) {
+    step1 = `1. Инициализировать переменную ответа (${agg === 'max' || agg === 'min' ? initDisplay : '0'}).`;
+    step2 = `2. Организовать цикл ровно на ${fixedK} повторений (от 1 до ${fixedK}) для считывания каждого очередного числа (количество чисел во входных данных отдельно не задано).`;
   } else if (kind === 'for') {
     step1 = `1. Считать количество элементов N и инициализировать переменную ответа (${agg === 'max' || agg === 'min' ? initDisplay : '0'}).`;
     step2 = '2. Организовать цикл от 1 до N для считывания каждого очередного числа.';
@@ -3693,8 +4068,11 @@ function generateL2(rng: ReturnType<typeof makeRng>): Task16Data {
     if (agg === 'max' || agg === 'min' || secondAgg === 'max' || secondAgg === 'min') {
       typError += ' Кроме того, нельзя добавлять проверку x > mx / x < mn в заголовок общего if — иначе нарушится вычисление второй величины.';
     }
-    if (kind === 'while') {
+    if (kind === 'while' && !isFixedK) {
       typError += ' В цикле while важно считать первое число до цикла, а следующее — в конце его тела, чтобы не обработать завершающий ноль.';
+    }
+    if (isFixedK) {
+      typError += ` Не нужно считывать количество чисел n перед циклом — на вход сразу подаются ровно ${fixedK} чисел.`;
     }
     if (connective === 'or') {
       typError += ' При связке «или» все подходящие элементы обрабатываются внутри одного общего условия с or / ||.';
@@ -3704,7 +4082,7 @@ function generateL2(rng: ReturnType<typeof makeRng>): Task16Data {
       typError = 'Типичная ошибка: инициализация максимума нулём (mx = 0), из-за чего при последовательности из одних отрицательных чисел программа выведет 0 вместо верного отрицательного максимума.';
     } else if (isIntegerMode && agg === 'min') {
       typError = 'Типичная ошибка: инициализация минимума нулём или недостаточно большим числом.';
-    } else if (kind === 'while' || kind === 'radix') {
+    } else if (!isFixedK && (kind === 'while' || kind === 'radix')) {
       if (agg === 'max' || agg === 'min') {
         typError = 'Типичная ошибка: поиск экстремума среди всех введённых чисел без учёта условия, а также обработка завершающего нуля как элемента последовательности.';
       } else {
@@ -3716,6 +4094,10 @@ function generateL2(rng: ReturnType<typeof makeRng>): Task16Data {
       } else {
         typError = 'Типичная ошибка: объявление переменной-накопителя внутри тела цикла, из-за чего её значение сбрасывается на каждой итерации.';
       }
+    }
+
+    if (isFixedK) {
+      typError += ` Кроме того, не нужно пытаться сначала считать количество чисел n — во входных данных уже ровно ${fixedK} чисел.`;
     }
 
     if (connective === 'or') {
@@ -3765,6 +4147,7 @@ function generateL2(rng: ReturnType<typeof makeRng>): Task16Data {
       connective,
       ...(orPairKind ? { orPairKind } : {}),
       ...(isTwoOut ? { outputMode: 'two' as const, secondAggregation: secondAgg! } : {}),
+      ...(isFixedK ? { inputMode: 'fixed_k' as const, fixedK: fixedK! } : {}),
     }
   };
 }

@@ -9,8 +9,11 @@ function hasPython3(): boolean {
   return res.status === 0;
 }
 
-function parseTestNumbers(kind: Task16Data['kind'], input: string): number[] {
+function parseTestNumbers(kind: Task16Data['kind'], input: string, fixedK?: number): number[] {
   const lines = input.trim().split('\n').map((s) => Number(s.trim()));
+  if (typeof fixedK === 'number') {
+    return lines;
+  }
   if (kind === 'for') {
     const n = lines[0];
     return lines.slice(1, 1 + n);
@@ -21,44 +24,44 @@ function parseTestNumbers(kind: Task16Data['kind'], input: string): number[] {
 
 function parseConditionPredicateFromClause(clause: string): (x: number) => boolean {
   const c = clause.trim();
-  if (c === 'чётны' || c === 'чётно') return (x) => x % 2 === 0;
-  if (c === 'нечётны' || c === 'нечётно') return (x) => x % 2 !== 0;
-  if (c === 'являются двузначными' || c === 'является двузначным') return (x) => x >= 10 && x <= 99;
-  if (c === 'являются трёхзначными' || c === 'является трёхзначным') return (x) => x >= 100 && x <= 999;
+  if (c === 'чётны' || c === 'чётно' || c === 'чётным') return (x) => x % 2 === 0;
+  if (c === 'нечётны' || c === 'нечётно' || c === 'нечётным') return (x) => x % 2 !== 0;
+  if (c === 'являются двузначными' || c === 'является двузначным' || c === 'двузначным') return (x) => x >= 10 && x <= 99;
+  if (c === 'являются трёхзначными' || c === 'является трёхзначным' || c === 'трёхзначным') return (x) => x >= 100 && x <= 999;
 
-  let m = c.match(/^(не )?кратн(?:ы|о) (\d+)$/);
+  let m = c.match(/^(не )?кратн(?:ы|о|ым) (\d+)$/);
   if (m) {
     const neg = Boolean(m[1]);
     const k = Number(m[2]);
     return (x) => (neg ? x % k !== 0 : x % k === 0);
   }
 
-  m = c.match(/^(не )?оканчива(?:ются|ется) на цифру (\d)$/);
+  m = c.match(/^(не )?оканчива(?:ются|ется|ющимся) на цифру (\d)$/);
   if (m) {
     const neg = Boolean(m[1]);
     const d = Number(m[2]);
     return (x) => (neg ? Math.abs(x) % 10 !== d : Math.abs(x) % 10 === d);
   }
 
-  m = c.match(/^строго больше (−?\d+)$/);
+  m = c.match(/^строго больш(?:е|им) (−?\d+)$/);
   if (m) {
     const val = Number(m[1].replace('−', '-'));
     return (x) => x > val;
   }
 
-  m = c.match(/^строго меньше (−?\d+)$/);
+  m = c.match(/^строго меньш(?:е|им) (−?\d+)$/);
   if (m) {
     const val = Number(m[1].replace('−', '-'));
     return (x) => x < val;
   }
 
-  m = c.match(/^не меньше (−?\d+)$/);
+  m = c.match(/^не меньш(?:е|им) (−?\d+)$/);
   if (m) {
     const val = Number(m[1].replace('−', '-'));
     return (x) => x >= val;
   }
 
-  m = c.match(/^не превыша(?:ют|ет) (−?\d+)$/);
+  m = c.match(/^не превыша(?:ют|ет|ющим) (−?\d+)$/);
   if (m) {
     const val = Number(m[1].replace('−', '-'));
     return (x) => x <= val;
@@ -220,7 +223,7 @@ describe('Task 16 Level 2 generator & solver invariants', () => {
       const outputsAndOnly2: number[] = [];
 
       for (const tc of d.tests) {
-        const nums = parseTestNumbers(d.kind, tc.input);
+        const nums = parseTestNumbers(d.kind, tc.input, meta.fixedK);
         const matched = nums.filter(combinedPred);
         if (d.aggregation === 'max' || d.aggregation === 'min' || agg2 === 'max' || agg2 === 'min') {
           expect(matched.length).toBeGreaterThan(0);
@@ -289,6 +292,7 @@ describe('Task 16 Level 2 generator & solver invariants', () => {
       }
     };
 
+    pickWhere((d) => d.meta?.inputMode === 'fixed_k', 2);
     pickWhere((d) => d.meta?.outputMode === 'two', 3);
     pickWhere((d) => d.meta?.connective === 'or' && d.meta?.orPairKind === 'div_div', 2);
     pickWhere((d) => d.meta?.connective === 'or' && d.meta?.orPairKind === 'compare_range', 2);
@@ -381,7 +385,7 @@ describe('Task 16 Level 2 generator & solver invariants', () => {
       const isMax = d.aggregation === 'max';
 
       const catchesMutant = d.tests.some((tc) => {
-        const nums = parseTestNumbers(d.kind, tc.input);
+        const nums = parseTestNumbers(d.kind, tc.input, d.meta?.fixedK);
         let res = isMax ? 0 : limit + 1;
         for (const x of nums) {
           if (pred1(x) || (pred2(x) && (isMax ? x > res : x < res))) {
@@ -420,5 +424,55 @@ describe('Task 16 Level 2 generator & solver invariants', () => {
     const share = twoCount / SEEDS_COUNT;
     expect(share).toBeGreaterThanOrEqual(0.02);
     expect(share).toBeLessThanOrEqual(0.1);
+  });
+
+  it('produces valid fixed-K L2 tasks with strictly K numbers per test across 300 L2 seeds', () => {
+    let naturalNonRadixCount = 0;
+    let fixedKCount = 0;
+
+    for (const d of generated) {
+      if (d.kind === 'radix' || d.meta?.isIntegerMode) {
+        expect(d.meta?.inputMode).not.toBe('fixed_k');
+        continue;
+      }
+      naturalNonRadixCount++;
+      if (d.meta?.inputMode !== 'fixed_k') continue;
+
+      fixedKCount++;
+      const k = d.meta.fixedK!;
+      expect(k).toBeGreaterThanOrEqual(5);
+      expect(d.kind).toBe('for');
+      expect(d.statement).toContain(`на вход ${k} натуральных чисел`);
+      expect(d.statement).not.toContain('число N');
+      expect(d.statement).not.toContain('заканчивается числом 0');
+      expect(d.solutionCode.python).toContain(`for _ in range(${k}):`);
+      expect(d.solutionCode.python).not.toContain('n = int(input())');
+      expect(d.solutionCode.pascal).toContain(`for i := 1 to ${k} do`);
+      expect(d.solutionCode.pascal).not.toContain('readln(n)');
+      expect(d.solutionCode.cpp).toContain(`i < ${k};`);
+      expect(d.solutionCode.cpp).not.toContain('cin >> n;');
+
+      expect(d.sampleInput.trim().split('\n')).toHaveLength(k);
+      for (const tc of d.tests) {
+        const lines = tc.input.trim().split('\n');
+        expect(lines).toHaveLength(k);
+        expect(lines.every((l) => Number(l) > 0)).toBe(true);
+      }
+    }
+
+    expect(fixedKCount).toBeGreaterThan(0);
+    const share = fixedKCount / naturalNonRadixCount;
+    expect(share).toBeGreaterThanOrEqual(0.04);
+    expect(share).toBeLessThanOrEqual(0.2);
+  });
+
+  it('uses singular instrumental agreement after "является" in L2 statements', () => {
+    const s154 = task16.generate(2, makeRng(hashSeed('st3-154'))) as Task16Data;
+    expect(s154.statement).toContain('которое является трёхзначным или нечётным');
+
+    const badPattern = /является (?:двузначным|трёхзначным) (?:и|или) (?:чётно|нечётно|кратно \d+|не кратно \d+|оканчивается |не оканчивается |строго больше |строго меньше |не меньше |не превышает )/;
+    for (const d of generated) {
+      expect(d.statement).not.toMatch(badPattern);
+    }
   });
 });
