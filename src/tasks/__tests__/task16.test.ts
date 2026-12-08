@@ -578,6 +578,77 @@ describe('Task 16 Level 3 compound condition structural invariants', () => {
     expect(flagChecked).toBeGreaterThan(0);
     expect(signNoteChecked).toBeGreaterThan(0);
   });
+
+  it('distinguishes only-c1 and only-c2 on line 2 (YES/NO) for compound L3 flag scheme A across 300 seeds', () => {
+    const pyMod = (a: number, b: number) => ((a % b) + b) % b;
+    const parsePyAtom = (expr: string): ((x: number) => boolean) => {
+      const s = expr.trim();
+      let m = s.match(/^x % (\d+) (==|!=) 0$/);
+      if (m) {
+        const k = Number(m[1]);
+        const eq = m[2] === '==';
+        return (x) => (eq ? pyMod(x, k) === 0 : pyMod(x, k) !== 0);
+      }
+      m = s.match(/^abs\(x\) % 10 (==|!=) (\d)$/);
+      if (m) {
+        const d = Number(m[2]);
+        const eq = m[1] === '==';
+        return (x) => (eq ? pyMod(Math.abs(x), 10) === d : pyMod(Math.abs(x), 10) !== d);
+      }
+      m = s.match(/^x % 10 (==|!=) (\d)$/);
+      if (m) {
+        const d = Number(m[2]);
+        const eq = m[1] === '==';
+        return (x) => (eq ? pyMod(x, 10) === d : pyMod(x, 10) !== d);
+      }
+      m = s.match(/^x (>|<|>=|<=) (-?\d+)$/);
+      if (!m) throw new Error(`Unsupported Python atom: "${s}"`);
+      const [, op, vStr] = m;
+      const v = Number(vStr);
+      if (op === '>') return (x) => x > v;
+      if (op === '<') return (x) => x < v;
+      if (op === '>=') return (x) => x >= v;
+      return (x) => x <= v;
+    };
+
+    let flagACount = 0;
+    for (const d of generatedL3) {
+      const conn = d.meta?.connective;
+      if ((conn !== 'and' && conn !== 'or') || d.meta?.outputShape !== 'flag') continue;
+
+      const pyLines = d.solutionCode.python.split('\n');
+      const cntIdx = pyLines.findIndex((l) => l.trim() === 'cnt_flag += 1');
+      const flagExpr = pyLines[cntIdx - 1].trim().slice(3, -1);
+      if (!flagExpr.includes(' or ') && !flagExpr.includes(' and ')) continue;
+
+      flagACount++;
+      const tm = pyLines.find((l) => /^if cnt_flag (>=|<=) (\d+):$/.test(l.trim()))!.trim().match(/^if cnt_flag (>=|<=) (\d+):$/)!;
+      const isGte = tm[1] === '>=';
+      const threshold = Number(tm[2]);
+
+      const cleaned = conn === 'or' && flagExpr.startsWith('(') && flagExpr.endsWith(')') ? flagExpr.slice(1, -1) : flagExpr;
+      const parts = cleaned.split(conn === 'or' ? ' or ' : ' and ');
+      const c1 = parsePyAtom(parts[0]);
+      const c2 = parsePyAtom(parts[1]);
+      const full = conn === 'or' ? (x: number) => c1(x) || c2(x) : (x: number) => c1(x) && c2(x);
+
+      const testNums = d.tests.map((tc) => parseTestNumbers(d.kind, tc.input));
+      const evalFlags = (pred: (x: number) => boolean) =>
+        testNums.map((nums) => {
+          const cnt = nums.filter(pred).length;
+          return isGte ? cnt >= threshold : cnt <= threshold;
+        });
+
+      const fullFlags = evalFlags(full);
+      const v1Flags = evalFlags(c1);
+      const v2Flags = evalFlags(c2);
+      expect(v1Flags.some((v, idx) => v !== fullFlags[idx])).toBe(true);
+      expect(v2Flags.some((v, idx) => v !== fullFlags[idx])).toBe(true);
+    }
+
+    expect(flagACount).toBeGreaterThan(0);
+  });
 });
+
 
 

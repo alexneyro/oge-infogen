@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { TaskModule, Difficulty } from '../types';
-import { makeRng } from '../utils/rng';
+import { makeRng, hashSeed } from '../utils/rng';
 import { runPythonTests, killWorker, PyTestResult } from '../utils/pyRunner';
 import { compareOutput } from '../utils/answerCompare';
 import { StatementBlock, StatementText, BlockLabel, DataTable, Th, Td } from '../components/task-ui';
@@ -6527,6 +6527,217 @@ function tryBuildCompoundL3(rng: ReturnType<typeof makeRng>, params: L3BaseParam
         if (!tests.some((t) => t.expected.endsWith('YES')) || !tests.some((t) => t.expected.endsWith('NO'))) continue;
         if (!tests[0].trapDiff || tests.filter((t) => t.trapDiff).length < 3 || tests.filter((t) => t.bNumsCount >= 1 && t.trapDiff).length < 2) continue;
         if (!checkVennAndSignificance(tests.map((t) => t.nums), 'count')) continue;
+
+        const evalFlagPred = (nums: number[], pred: (x: number) => boolean): boolean => {
+          const cnt = nums.filter(pred).length;
+          return direction === 'gte' ? cnt >= threshold : cnt <= threshold;
+        };
+        const hasV1DiffInit = tests.some((t) => evalFlagPred(t.nums, c1.test) !== evalFlagPred(t.nums, compCond.test));
+        const hasV2DiffInit = tests.some((t) => evalFlagPred(t.nums, c2.test) !== evalFlagPred(t.nums, compCond.test));
+
+        if (!hasV1DiffInit || !hasV2DiffInit) {
+          const extraSeed = `${tests.map((t) => t.nums.join(',')).join('|')}|${c1.py}|${c2.py}|${direction}|${threshold}|flagA`;
+          const extraRng = makeRng(hashSeed(extraSeed));
+          type FlagATestItem = typeof tests[number];
+
+          const buildPatchedTest = (
+            tIdx: number,
+            bCnt: number,
+            aCnt: number,
+            cCnt: number
+          ): FlagATestItem | null => {
+            const N = tests[tIdx].nums.length;
+            const nCnt = N - bCnt - aCnt - cCnt;
+            if (bCnt < 0 || aCnt < 0 || cCnt < 0 || nCnt < 0) return null;
+            if (bCnt > 0 && poolBoth.length === 0) return null;
+            if (aCnt > 0 && poolAOnly.length === 0) return null;
+            if (cCnt > 0 && poolBOnly.length === 0) return null;
+            const nPool = poolNeither.length > 0 ? poolNeither : compNonMatching;
+            if (nCnt > 0 && nPool.length === 0) return null;
+
+            for (let att = 0; att < 60; att++) {
+              let nums: number[] = [];
+              for (let i = 0; i < bCnt; i++) nums.push(extraRng.pick(poolBoth));
+              for (let i = 0; i < aCnt; i++) nums.push(extraRng.pick(poolAOnly));
+              for (let i = 0; i < cCnt; i++) nums.push(extraRng.pick(poolBOnly));
+              for (let i = 0; i < nCnt; i++) nums.push(extraRng.pick(nPool));
+              nums = extraRng.shuffle(nums);
+
+              const bNums = nums.filter((x) => compCond.test(x));
+              const sum = nums.reduce((a, b) => a + b, 0);
+              if (agg === 'avg' && Math.abs(20 * sum) % (2 * N) === N) continue;
+
+              let line1 = '';
+              if (agg === 'avg') {
+                const avg10 = Math.floor((10 * sum + Math.floor(N / 2)) / N);
+                line1 = `${Math.floor(avg10 / 10)}.${Math.abs(avg10 % 10)}`;
+              } else if (agg === 'sum') {
+                line1 = String(sum);
+              } else if (agg === 'max') {
+                line1 = String(Math.max(...nums));
+              } else {
+                line1 = String(Math.min(...nums));
+              }
+
+              let trapDiff = false;
+              if (bNums.length === 0) {
+                trapDiff = true;
+              } else {
+                let trapLine1 = '';
+                if (agg === 'avg') {
+                  const sumB = bNums.reduce((a, b) => a + b, 0);
+                  const avg10B = Math.floor((10 * sumB + Math.floor(bNums.length / 2)) / bNums.length);
+                  trapLine1 = `${Math.floor(avg10B / 10)}.${Math.abs(avg10B % 10)}`;
+                } else if (agg === 'sum') {
+                  trapLine1 = String(bNums.reduce((a, b) => a + b, 0));
+                } else if (agg === 'max') {
+                  trapLine1 = String(Math.max(...bNums));
+                } else {
+                  trapLine1 = String(Math.min(...bNums));
+                }
+                trapDiff = line1 !== trapLine1;
+              }
+              if (bNums.length >= 1 && !trapDiff) continue;
+
+              const flag = direction === 'gte' ? bNums.length >= threshold : bNums.length <= threshold;
+              return {
+                input: loopKind === 'while' ? `${nums.join('\n')}\n0` : `${N}\n${nums.join('\n')}`,
+                expected: `${line1}\n${flag ? 'YES' : 'NO'}`,
+                nums,
+                cntB: bNums.length,
+                trapDiff,
+                bNumsCount: bNums.length,
+              };
+            }
+            return null;
+          };
+
+          const suiteOk = (cand: FlagATestItem[]): boolean => {
+            if (!cand.some((t) => t.cntB === threshold) || !cand.some((t) => t.cntB === 0)) return false;
+            if (threshold > 1 && !cand.some((t) => t.cntB === threshold - 1)) return false;
+            if (!cand.some((t) => t.expected.endsWith('YES')) || !cand.some((t) => t.expected.endsWith('NO'))) return false;
+            if (!cand[0].trapDiff || cand.filter((t) => t.trapDiff).length < 3 || cand.filter((t) => t.bNumsCount >= 1 && t.trapDiff).length < 2) return false;
+            if (!checkVennAndSignificance(cand.map((t) => t.nums), 'count')) return false;
+            if (!cand.some((t) => evalFlagPred(t.nums, c1.test) !== evalFlagPred(t.nums, compCond.test))) return false;
+            if (!cand.some((t) => evalFlagPred(t.nums, c2.test) !== evalFlagPred(t.nums, compCond.test))) return false;
+            return true;
+          };
+
+          const getPlansFor = (tIdx: number, needV1: boolean, needV2: boolean): Array<[number, number, number]> => {
+            const origB = tests[tIdx].cntB;
+            const plans: Array<[number, number, number]> = [];
+            if (connective === 'or') {
+              if (direction === 'gte') {
+                const targets = Array.from(new Set([origB, threshold, threshold + 1])).filter((v) => v >= threshold);
+                for (const tb of targets) {
+                  if (needV1 && needV2 && threshold >= 2) {
+                    const a = threshold - 1;
+                    const c = tb - a;
+                    if (c >= 1 && c < threshold) plans.push([0, a, c]);
+                  } else if (needV1 && !needV2) {
+                    const a = threshold - 1;
+                    const c = tb - a;
+                    if (c >= 1) plans.push([0, a, c]);
+                  } else if (needV2 && !needV1) {
+                    const c = threshold - 1;
+                    const a = tb - c;
+                    if (a >= 1) plans.push([0, a, c]);
+                  }
+                }
+              } else {
+                const targets = Array.from(new Set([origB, threshold + 1])).filter((v) => v >= threshold + 1);
+                for (const tb of targets) {
+                  if (needV1 && needV2) {
+                    const a = Math.ceil(tb / 2);
+                    const c = tb - a;
+                    if (a <= threshold && c <= threshold) plans.push([0, a, c]);
+                  } else if (needV1 && !needV2) {
+                    const a = Math.min(threshold, tb - 1);
+                    const c = tb - a;
+                    if (c >= 1) plans.push([0, a, c]);
+                  } else if (needV2 && !needV1) {
+                    const c = Math.min(threshold, tb - 1);
+                    const a = tb - c;
+                    if (a >= 1) plans.push([0, a, c]);
+                  }
+                }
+              }
+            } else {
+              if (direction === 'gte') {
+                const bOpts = Array.from(new Set([origB, threshold - 1, 0])).filter((v) => v >= 0 && v < threshold);
+                for (const b of bOpts) {
+                  const a = needV1 ? threshold - b : 0;
+                  const c = needV2 ? threshold - b : 0;
+                  plans.push([b, a, c]);
+                }
+              } else {
+                const bOpts = Array.from(new Set([origB, threshold, 0])).filter((v) => v >= 0 && v <= threshold);
+                for (const b of bOpts) {
+                  const a = needV1 ? threshold + 1 - b : 0;
+                  const c = needV2 ? threshold + 1 - b : 0;
+                  plans.push([b, a, c]);
+                }
+              }
+            }
+            return plans;
+          };
+
+          let patched = false;
+          const indicesToTry = [3, 1, 4, 2].filter((idx) => idx < tests.length);
+          const preserveOrder = (a: number, b: number) => {
+            const aPreserve = getPlansFor(a, !hasV1DiffInit, !hasV2DiffInit).some(([bc, ac, cc]) => {
+              const cnt = connective === 'or' ? bc + ac + cc : bc;
+              return cnt === tests[a].cntB;
+            });
+            const bPreserve = getPlansFor(b, !hasV1DiffInit, !hasV2DiffInit).some(([bc, ac, cc]) => {
+              const cnt = connective === 'or' ? bc + ac + cc : bc;
+              return cnt === tests[b].cntB;
+            });
+            return Number(bPreserve) - Number(aPreserve);
+          };
+          const orderedIndices = [...indicesToTry].sort(preserveOrder);
+
+          // 1) Prefer fixing in a single test (tests 2..5)
+          for (const tIdx of orderedIndices) {
+            for (const [bCnt, aCnt, cCnt] of getPlansFor(tIdx, !hasV1DiffInit, !hasV2DiffInit)) {
+              const repl = buildPatchedTest(tIdx, bCnt, aCnt, cCnt);
+              if (!repl) continue;
+              const cand = tests.map((t, i) => (i === tIdx ? repl : t));
+              if (suiteOk(cand)) {
+                tests.splice(0, tests.length, ...cand);
+                patched = true;
+                break;
+              }
+            }
+            if (patched) break;
+          }
+
+          // 2) Fallback: two separate tests (e.g., connective === 'or', gte, threshold === 1)
+          if (!patched && !hasV1DiffInit && !hasV2DiffInit) {
+            for (const t1 of indicesToTry) {
+              for (const t2 of indicesToTry) {
+                if (t1 === t2) continue;
+                for (const [b1, a1, c1Cnt] of getPlansFor(t1, true, false)) {
+                  const r1 = buildPatchedTest(t1, b1, a1, c1Cnt);
+                  if (!r1) continue;
+                  for (const [b2, a2, c2Cnt] of getPlansFor(t2, false, true)) {
+                    const r2 = buildPatchedTest(t2, b2, a2, c2Cnt);
+                    if (!r2) continue;
+                    const cand = tests.map((t, i) => (i === t1 ? r1 : i === t2 ? r2 : t));
+                    if (suiteOk(cand)) {
+                      tests.splice(0, tests.length, ...cand);
+                      patched = true;
+                      break;
+                    }
+                  }
+                  if (patched) break;
+                }
+                if (patched) break;
+              }
+              if (patched) break;
+            }
+          }
+        }
 
         return buildTask16L3Data(LIMIT, NMAX, isIntegerMode, agg, 'A', threshold, direction, null, compCond, tests, 'two', loopKind);
       } else {
