@@ -888,6 +888,278 @@ describe('Task 16 Level 3 compound condition structural invariants', () => {
       pickTrialRunCase({ ...sampleD3, sampleInput: sampleD3.sampleInput, sampleOutput: '   ' })
     ).toEqual({ input: sampleD3.tests[0].input, expected: sampleD3.tests[0].expected });
   }, 30000);
+
+  it('catches non-equivalent L3 boundary compare mutations in places (a)/(b) across 300 seeds on a pure TS model', () => {
+    type CompOp = '>' | '>=' | '<' | '<=';
+    interface AtomRef {
+      id: string;
+      op: CompOp;
+      mutatedOp: CompOp;
+      threshold: number;
+      place: 'a' | 'b';
+    }
+    const flipOp = (op: CompOp): CompOp =>
+      op === '>' ? '>=' : op === '>=' ? '>' : op === '<' ? '<=' : '<';
+    const evalOp = (x: number, op: CompOp, t: number): boolean =>
+      op === '>' ? x > t : op === '>=' ? x >= t : op === '<' ? x < t : x <= t;
+    const pyMod = (a: number, b: number) => ((a % b) + b) % b;
+
+    const extractPre = (pyCode: string) => {
+      const pre: Record<string, { p?: number; d?: number; base?: number }> = {};
+      for (const suffix of ['', '_a', '_b'] as const) {
+        const hasMatch = pyCode.match(new RegExp(`has_d${suffix}\\s*=\\s*False[\\s\\S]*?if\\s+temp_x${suffix}\\s*%\\s*(\\d+)\\s*==\\s*(\\d+):`));
+        if (hasMatch) {
+          const key = suffix === '_a' ? 'has_d_a' : suffix === '_b' ? 'has_d_b' : 'has_d';
+          pre[key] = { p: Number(hasMatch[1]), d: Number(hasMatch[2]) };
+        }
+        const sumMatch = pyCode.match(new RegExp(`sum_d${suffix}\\s*=\\s*0[\\s\\S]*?sum_d${suffix}\\s*\\+=\\s*temp_x${suffix}\\s*%\\s*(\\d+)`));
+        if (sumMatch) {
+          const key = suffix === '_a' ? 'sum_d_a' : suffix === '_b' ? 'sum_d_b' : 'sum_d';
+          pre[key] = { base: Number(sumMatch[1]) };
+        }
+      }
+      return pre;
+    };
+
+    const parsePy = (
+      expr: string,
+      place: 'a' | 'b',
+      pre: ReturnType<typeof extractPre>,
+      atoms: AtomRef[],
+      idPrefix: string
+    ): ((x: number, ov?: { id: string; op: CompOp }) => boolean) => {
+      let s = expr.trim();
+      if (s.startsWith('(') && s.endsWith(')')) {
+        let depth = 0;
+        let wraps = true;
+        for (let i = 0; i < s.length; i++) {
+          if (s[i] === '(') depth++;
+          else if (s[i] === ')') depth--;
+          if (depth === 0 && i < s.length - 1) { wraps = false; break; }
+        }
+        if (wraps) s = s.slice(1, -1).trim();
+      }
+      const splitTop = (str: string, sep: ' or ' | ' and '): string[] => {
+        const res: string[] = [];
+        let depth = 0;
+        let start = 0;
+        for (let i = 0; i < str.length; i++) {
+          if (str[i] === '(') depth++;
+          else if (str[i] === ')') depth--;
+          else if (depth === 0 && str.slice(i, i + sep.length) === sep) {
+            res.push(str.slice(start, i));
+            i += sep.length - 1;
+            start = i + 1;
+          }
+        }
+        res.push(str.slice(start));
+        return res;
+      };
+      const orParts = splitTop(s, ' or ');
+      if (orParts.length > 1) {
+        const fns = orParts.map((p, i) => parsePy(p, place, pre, atoms, `${idPrefix}.or${i}`));
+        return (x, ov) => fns.some((f) => f(x, ov));
+      }
+      const andParts = splitTop(s, ' and ');
+      if (andParts.length > 1) {
+        const fns = andParts.map((p, i) => parsePy(p, place, pre, atoms, `${idPrefix}.and${i}`));
+        return (x, ov) => fns.every((f) => f(x, ov));
+      }
+      let m = s.match(/^(\d+) <= x <= (\d+)$/);
+      if (m) {
+        const lo = Number(m[1]), hi = Number(m[2]);
+        return (x) => x >= lo && x <= hi;
+      }
+      m = s.match(/^x (>|<|>=|<=) (-?\d+)$/);
+      if (m) {
+        const op = m[1] as CompOp;
+        const threshold = Number(m[2]);
+        atoms.push({ id: idPrefix, op, mutatedOp: flipOp(op), threshold, place });
+        return (x, ov) => evalOp(x, ov && ov.id === idPrefix ? ov.op : op, threshold);
+      }
+      m = s.match(/^x % (\d+) (==|!=) 0$/);
+      if (m) {
+        const k = Number(m[1]), eq = m[2] === '==';
+        return (x) => (eq ? pyMod(x, k) === 0 : pyMod(x, k) !== 0);
+      }
+      m = s.match(/^x % (\d+) (==|!=) (\d+)$/);
+      if (m) {
+        const p = Number(m[1]), eq = m[2] === '==', d = Number(m[3]);
+        return (x) => (eq ? pyMod(x, p) === d : pyMod(x, p) !== d);
+      }
+      m = s.match(/^abs\(x\) % 10 (==|!=) (\d)$/);
+      if (m) {
+        const eq = m[1] === '==', d = Number(m[2]);
+        return (x) => (eq ? pyMod(Math.abs(x), 10) === d : pyMod(Math.abs(x), 10) !== d);
+      }
+      m = s.match(/^sum_d(_a|_b)? % (\d+) == 0$/);
+      if (m) {
+        const key = m[1] === '_a' ? 'sum_d_a' : m[1] === '_b' ? 'sum_d_b' : 'sum_d';
+        const k = Number(m[2]), base = pre[key]?.base ?? 10;
+        return (x) => {
+          let t = Math.abs(x), sum = 0;
+          while (t > 0) { sum += t % base; t = Math.floor(t / base); }
+          return sum % k === 0;
+        };
+      }
+      m = s.match(/^has_d(_a|_b)?$/);
+      if (m) {
+        const key = m[1] === '_a' ? 'has_d_a' : m[1] === '_b' ? 'has_d_b' : 'has_d';
+        const p = pre[key]?.p ?? 10, d = pre[key]?.d ?? 0;
+        return (x) => {
+          let t = Math.abs(x);
+          while (t > 0) { if (t % p === d) return true; t = Math.floor(t / p); }
+          return false;
+        };
+      }
+      if (/^is_sq(_a|_b)?$/.test(s)) {
+        return (x) => {
+          if (x < 1) return false;
+          const r = Math.round(Math.sqrt(x));
+          return r * r === x;
+        };
+      }
+      if (/^is_pal(_a|_b)?$/.test(s)) {
+        return (x) => {
+          if (x < 0) return false;
+          let t = x, rev = 0;
+          while (t > 0) { rev = rev * 10 + (t % 10); t = Math.floor(t / 10); }
+          return rev === x;
+        };
+      }
+      m = s.match(/^first_d(_a|_b)? == (\d)$/);
+      if (m) {
+        const d = Number(m[2]);
+        return (x) => { let t = x; while (t >= 10) t = Math.floor(t / 10); return t === d; };
+      }
+      throw new Error(`Unsupported L3 atom: "${s}"`);
+    };
+
+    let nonEquivChecked = 0;
+
+    for (const d of generatedL3) {
+      const m = d.meta!;
+      const shape = m.outputShape!;
+      const agg = (m.aggregation ?? d.aggregation) as 'avg' | 'sum' | 'count' | 'max' | 'min';
+      const isInt = Boolean(m.isIntegerMode);
+      const limMatch = d.statement.match(/не превышающ(?:их|ие) (\d+)/);
+      const limit = limMatch ? Number(limMatch[1]) : 10000;
+      const nmaxMatch = d.statement.match(/(?:N ≤ |не превышает )(\d+)/);
+      const nmax = nmaxMatch ? Number(nmaxMatch[1]) : 1000;
+      const minAllowed = isInt ? -limit : 1;
+
+      const testNums = d.tests.map((tc) => parseTestNumbers(d.kind, tc.input));
+      for (const nums of testNums) {
+        expect(nums.length).toBeGreaterThanOrEqual(shape === 'index' ? 3 : 2);
+        expect(nums.length).toBeLessThanOrEqual(nmax);
+        for (const x of nums) {
+          expect(x).toBeGreaterThanOrEqual(minAllowed);
+          expect(x).toBeLessThanOrEqual(limit);
+          expect(x).not.toBe(0);
+        }
+      }
+      if (testNums[0].length <= 6) {
+        expect(d.sampleInput).toBe(d.tests[0].input);
+        expect(d.sampleOutput).toBe(d.tests[0].expected);
+      }
+
+      const pyLines = d.solutionCode.python.split('\n');
+      const pre = extractPre(d.solutionCode.python);
+      const atoms: AtomRef[] = [];
+
+      let condAFn: ((x: number, ov?: { id: string; op: CompOp }) => boolean) | null = null;
+      let condBFn: ((x: number, ov?: { id: string; op: CompOp }) => boolean) | null = null;
+      let scheme: 'A' | 'B' = 'B';
+      let kOp: CompOp = '>=';
+      let kThresh = 1;
+
+      if (shape === 'single') {
+        const ifLine = pyLines.find((l) => /^    if .+:$/.test(l) && !/^    if r(_a|_b)? \* r(_a|_b)? == x:$/.test(l))!;
+        const expr = ifLine.trim().slice(3, -1).replace(/ and \(not found or x [><] m[xn]\)$/, '');
+        condAFn = parsePy(expr, 'a', pre, atoms, 'a');
+      } else if (shape === 'index') {
+        const ifLine = pyLines.find((l) => /^    if .+:$/.test(l))!;
+        condAFn = parsePy(ifLine.trim().slice(3, -1), 'a', pre, atoms, 'a');
+      } else {
+        const cntIdx = pyLines.findIndex((l) => l.trim() === 'cnt_flag += 1');
+        const flagExpr = pyLines[cntIdx - 1].trim().slice(3, -1);
+        const tm = pyLines.find((l) => /^if cnt_flag (>=|<=) (\d+):$/.test(l.trim()))!.trim().match(/^if cnt_flag (>=|<=) (\d+):$/)!;
+        kOp = tm[1] as CompOp;
+        kThresh = Number(tm[2]);
+        const loopIdx = pyLines.findIndex((l) => l.startsWith('for ') || l.startsWith('while '));
+        const aggIfLine = pyLines.slice(loopIdx + 1, cntIdx - 1).find(
+          (l) => /^    if .+:$/.test(l) && l.trim() !== 'if x > mx:' && l.trim() !== 'if x < mn:' && !/^if r(_a|_b)? \* r(_a|_b)? == x:$/.test(l.trim())
+        );
+        scheme = aggIfLine ? 'B' : 'A';
+        if (scheme === 'B' && aggIfLine) {
+          const exprA = aggIfLine.trim().slice(3, -1).replace(/ and x [><] m[xn]$/, '');
+          condAFn = parsePy(exprA, 'a', pre, atoms, 'a');
+        }
+        condBFn = parsePy(flagExpr, 'b', pre, atoms, 'b');
+      }
+
+      const evalOut = (ov?: { id: string; op: CompOp }) =>
+        testNums.map((nums) => {
+          if (shape === 'single') {
+            const sub = nums.filter((x) => condAFn!(x, ov));
+            return sub.length === 0 ? 'NO' : String(agg === 'max' ? Math.max(...sub) : Math.min(...sub));
+          }
+          if (shape === 'index') {
+            let found = false, bestVal = 0, bestIdx = 0;
+            for (let i = 0; i < nums.length; i++) {
+              const x = nums[i];
+              if (condAFn!(x, ov) && (!found || (agg === 'max' ? x > bestVal : x < bestVal))) {
+                bestVal = x; bestIdx = i + 1; found = true;
+              }
+            }
+            return `${bestVal}\n${bestIdx}`;
+          }
+          let line1 = '';
+          if (scheme === 'A') {
+            if (agg === 'avg') {
+              const sum = nums.reduce((a, b) => a + b, 0);
+              const a10 = Math.floor((10 * sum + Math.floor(nums.length / 2)) / nums.length);
+              line1 = `${Math.floor(a10 / 10)}.${Math.abs(a10 % 10)}`;
+            } else if (agg === 'sum') line1 = String(nums.reduce((a, b) => a + b, 0));
+            else if (agg === 'max') line1 = String(Math.max(...nums));
+            else line1 = String(Math.min(...nums));
+          } else {
+            const sub = nums.filter((x) => condAFn!(x, ov));
+            if (agg === 'sum') line1 = String(sub.reduce((a, b) => a + b, 0));
+            else if (agg === 'count') line1 = String(sub.length);
+            else if (agg === 'max') line1 = sub.length === 0 ? String(isInt ? -limit - 1 : 0) : String(Math.max(...sub));
+            else line1 = sub.length === 0 ? String(limit + 1) : String(Math.min(...sub));
+          }
+          const cnt = nums.filter((x) => condBFn!(x, ov)).length;
+          return `${line1}\n${evalOp(cnt, kOp, kThresh) ? 'YES' : 'NO'}`;
+        });
+
+      const expected = d.tests.map((tc) => tc.expected);
+      expect(evalOut()).toEqual(expected);
+
+      // tests[0] anchor role checks
+      if (shape === 'index') {
+        const [, idxStr] = d.tests[0].expected.split('\n');
+        expect(Number(idxStr)).toBeGreaterThanOrEqual(3);
+      } else if (shape === 'single') {
+        expect(testNums[0].filter((x) => condAFn!(x)).length).toBeGreaterThanOrEqual(2);
+      } else {
+        expect(testNums[0].filter((x) => condBFn!(x)).length).toBe(kThresh);
+      }
+
+      for (const atom of atoms) {
+        const T = atom.threshold;
+        if (T < minAllowed || T > limit || T === 0) continue;
+        const fn = atom.place === 'a' ? condAFn! : condBFn!;
+        if (fn(T) === fn(T, { id: atom.id, op: atom.mutatedOp })) continue;
+
+        nonEquivChecked++;
+        expect(evalOut({ id: atom.id, op: atom.mutatedOp })).not.toEqual(expected);
+      }
+    }
+
+    expect(nonEquivChecked).toBeGreaterThan(0);
+  }, 5000);
 });
 
 

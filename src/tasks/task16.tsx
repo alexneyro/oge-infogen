@@ -4796,6 +4796,842 @@ function buildShortSampleL3(
   return { input: fallbackTest.input, expected: fallbackTest.expected };
 }
 
+interface L3BoundaryMutant {
+  id: string;
+  place: 'a' | 'b';
+  op: BoundaryCompOp;
+  mutatedOp: BoundaryCompOp;
+  threshold: number;
+  testMutated: (x: number) => boolean;
+}
+
+function extractL3CompareMutantsFromCond(cond: Condition | null, place: 'a' | 'b'): L3BoundaryMutant[] {
+  if (!cond) return [];
+  if (cond.compoundInfo) {
+    const { connective, cond1, cond2 } = cond.compoundInfo;
+    const res: L3BoundaryMutant[] = [];
+    const a1 = extractCompareAtomFromCond(cond1);
+    if (a1) {
+      const mOp = flipBoundaryCompOp(a1.op);
+      res.push({
+        id: `${place}.0`,
+        place,
+        op: a1.op,
+        mutatedOp: mOp,
+        threshold: a1.threshold,
+        testMutated: (x: number) => {
+          const v1 = evalBoundaryCompOp(x, mOp, a1.threshold);
+          return connective === 'or' ? v1 || cond2.test(x) : v1 && cond2.test(x);
+        },
+      });
+    }
+    const a2 = extractCompareAtomFromCond(cond2);
+    if (a2) {
+      const mOp = flipBoundaryCompOp(a2.op);
+      res.push({
+        id: `${place}.1`,
+        place,
+        op: a2.op,
+        mutatedOp: mOp,
+        threshold: a2.threshold,
+        testMutated: (x: number) => {
+          const v2 = evalBoundaryCompOp(x, mOp, a2.threshold);
+          return connective === 'or' ? cond1.test(x) || v2 : cond1.test(x) && v2;
+        },
+      });
+    }
+    return res;
+  }
+
+  const a = extractCompareAtomFromCond(cond);
+  if (!a) return [];
+  const mOp = flipBoundaryCompOp(a.op);
+  return [
+    {
+      id: place,
+      place,
+      op: a.op,
+      mutatedOp: mOp,
+      threshold: a.threshold,
+      testMutated: (x: number) => evalBoundaryCompOp(x, mOp, a.threshold),
+    },
+  ];
+}
+
+function applyL3BoundaryImplanting(
+  LIMIT: number,
+  NMAX: number,
+  isIntegerMode: boolean,
+  agg: 'avg' | 'sum' | 'count' | 'max' | 'min',
+  scheme: 'A' | 'B',
+  threshold: number,
+  direction: 'gte' | 'lte',
+  condA: Condition | null,
+  condB: Condition | null,
+  tests: { input: string; expected: string; nums: number[] }[],
+  outputMode: 'two' | 'one' | 'pair',
+  loopKind: 'for' | 'while'
+): { input: string; expected: string; nums: number[] }[] {
+  const minAllowed = isIntegerMode ? -LIMIT : 1;
+  const maxAllowed = LIMIT;
+
+  const allMutants: L3BoundaryMutant[] = [
+    ...extractL3CompareMutantsFromCond(condA, 'a'),
+    ...extractL3CompareMutantsFromCond(condB, 'b'),
+  ];
+
+  const nonEquivMutants = allMutants.filter((m) => {
+    const T = m.threshold;
+    if (T < minAllowed || T > maxAllowed || T === 0) return false;
+    const origCond = m.place === 'a' ? condA : condB;
+    if (!origCond) return false;
+    return origCond.test(T) !== m.testMutated(T);
+  });
+
+  if (nonEquivMutants.length === 0) return tests;
+
+  const basePredA = condA ? condA.test : () => true;
+  const basePredB = condB ? condB.test : () => true;
+  const baseKOp: BoundaryCompOp = direction === 'gte' ? '>=' : '<=';
+
+  const evalSingleL3 = (
+    nums: number[],
+    predA: (x: number) => boolean,
+    predB: (x: number) => boolean,
+    activeKOp: BoundaryCompOp
+  ): string => {
+    if (outputMode === 'pair') {
+      let found = false;
+      let bestVal = 0;
+      let bestIdx = 0;
+      for (let i = 0; i < nums.length; i++) {
+        const x = nums[i];
+        if (predA(x)) {
+          if (!found || (agg === 'max' ? x > bestVal : x < bestVal)) {
+            bestVal = x;
+            bestIdx = i + 1;
+            found = true;
+          }
+        }
+      }
+      return found ? `${bestVal}\n${bestIdx}` : '__INVALID__';
+    }
+
+    if (outputMode === 'one') {
+      let found = false;
+      let best = 0;
+      for (let i = 0; i < nums.length; i++) {
+        const x = nums[i];
+        if (predA(x)) {
+          if (!found || (agg === 'max' ? x > best : x < best)) {
+            best = x;
+            found = true;
+          }
+        }
+      }
+      return found ? String(best) : 'NO';
+    }
+
+    let line1 = '';
+    if (scheme === 'A') {
+      if (agg === 'avg') {
+        let sum = 0;
+        for (let i = 0; i < nums.length; i++) sum += nums[i];
+        const avg10 = Math.floor((10 * sum + Math.floor(nums.length / 2)) / nums.length);
+        line1 = `${Math.floor(avg10 / 10)}.${Math.abs(avg10 % 10)}`;
+      } else if (agg === 'sum') {
+        let sum = 0;
+        for (let i = 0; i < nums.length; i++) sum += nums[i];
+        line1 = String(sum);
+      } else if (agg === 'max') {
+        let best = nums[0];
+        for (let i = 1; i < nums.length; i++) if (nums[i] > best) best = nums[i];
+        line1 = String(best);
+      } else {
+        let best = nums[0];
+        for (let i = 1; i < nums.length; i++) if (nums[i] < best) best = nums[i];
+        line1 = String(best);
+      }
+    } else {
+      let sum = 0;
+      let cnt = 0;
+      let best = 0;
+      let found = false;
+      for (let i = 0; i < nums.length; i++) {
+        const x = nums[i];
+        if (predA(x)) {
+          cnt++;
+          sum += x;
+          if (!found || (agg === 'max' ? x > best : x < best)) {
+            best = x;
+            found = true;
+          }
+        }
+      }
+      if (agg === 'sum') line1 = String(sum);
+      else if (agg === 'count') line1 = String(cnt);
+      else if (agg === 'max') line1 = found ? String(best) : String(isIntegerMode ? -LIMIT - 1 : 0);
+      else line1 = found ? String(best) : String(LIMIT + 1);
+    }
+
+    let cntB = 0;
+    for (let i = 0; i < nums.length; i++) if (predB(nums[i])) cntB++;
+    const yes = evalBoundaryCompOp(cntB, activeKOp, threshold);
+    return `${line1}\n${yes ? 'YES' : 'NO'}`;
+  };
+
+  const evalL3 = (
+    suiteNums: number[][],
+    mut?: L3BoundaryMutant,
+    opts?: {
+      predAOverride?: (x: number) => boolean;
+      predBOverride?: (x: number) => boolean;
+      kOpOverride?: BoundaryCompOp;
+    }
+  ): string[] => {
+    const predA = opts?.predAOverride ?? (mut?.place === 'a' ? mut.testMutated : basePredA);
+    const predB = opts?.predBOverride ?? (mut?.place === 'b' ? mut.testMutated : basePredB);
+    const activeKOp: BoundaryCompOp = opts?.kOpOverride ?? baseKOp;
+    return suiteNums.map((nums) => evalSingleL3(nums, predA, predB, activeKOp));
+  };
+
+  const origNums = tests.map((t) => [...t.nums]);
+  const origExp = evalL3(origNums);
+
+  const hasIndist = nonEquivMutants.some((m) => sameBoundaryOutputs(origExp, evalL3(origNums, m)));
+  if (!hasIndist) return tests;
+
+  const extraSeed = `${origNums.map((n) => n.join(',')).join('|')}|${LIMIT}|${NMAX}|${agg}|${scheme}|${outputMode}|${loopKind}|${condA?.py ?? ''}|${condB?.py ?? ''}|${threshold}|${direction}-boundary-l3`;
+  const extraRng = makeRng(hashSeed(extraSeed));
+
+  const origFlat = origNums.flat();
+  const origHasNeg = origFlat.some((x) => x < 0);
+
+  // Precompute V0 checks
+  const origV0ADiffers =
+    condA !== null && !sameBoundaryOutputs(origExp, evalL3(origNums, undefined, { predAOverride: () => true }));
+  const origV0BDiffers =
+    outputMode === 'two' &&
+    scheme === 'A' &&
+    condB !== null &&
+    !sameBoundaryOutputs(origExp, evalL3(origNums, undefined, { predBOverride: () => true }));
+
+  // Precompute compound Venn / V1 / V2 / V3 / V4 invariants
+  const compCond = condA?.compoundInfo ? condA : condB?.compoundInfo ? condB : null;
+  const compPlace: 'a' | 'b' | null = condA?.compoundInfo ? 'a' : condB?.compoundInfo ? 'b' : null;
+  const compInfo = compCond?.compoundInfo ?? null;
+  const compC1 = compInfo?.cond1 ?? null;
+  const compC2 = compInfo?.cond2 ?? null;
+  const compConn = compInfo?.connective ?? null;
+
+  const origCompVenn = compInfo
+    ? {
+        hasAOnly: origFlat.some((x) => compC1!.test(x) && !compC2!.test(x)),
+        hasBOnly: origFlat.some((x) => !compC1!.test(x) && compC2!.test(x)),
+        hasBoth: origFlat.some((x) => compC1!.test(x) && compC2!.test(x)),
+        hasNeither: origFlat.some((x) => !compC1!.test(x) && !compC2!.test(x)),
+        hasNegMatchOrNon:
+          isIntegerMode &&
+          ((compC1!.diagFamily ?? compC1!.family) === 'ends_digit' ||
+            (compC2!.diagFamily ?? compC2!.family) === 'ends_digit') &&
+          (origFlat.some((x) => x < 0 && compCond!.test(x)) || origFlat.some((x) => x < 0 && !compCond!.test(x))),
+      }
+    : null;
+
+  const evalCompVariant = (suiteNums: number[][], pred: (x: number) => boolean): string[] =>
+    compPlace === 'a'
+      ? evalL3(suiteNums, undefined, { predAOverride: pred })
+      : evalL3(suiteNums, undefined, { predBOverride: pred });
+
+  const origV1Differs = compInfo ? !sameBoundaryOutputs(origExp, evalCompVariant(origNums, compC1!.test)) : false;
+  const origV2Differs = compInfo ? !sameBoundaryOutputs(origExp, evalCompVariant(origNums, compC2!.test)) : false;
+  const origAndDiffers =
+    compInfo && compConn === 'or'
+      ? !sameBoundaryOutputs(origExp, evalCompVariant(origNums, (x) => compC1!.test(x) && compC2!.test(x)))
+      : false;
+
+  const evalLine2Flags = (suiteNums: number[][], predB: (x: number) => boolean): boolean[] =>
+    suiteNums.map((nums) => {
+      let cnt = 0;
+      for (let i = 0; i < nums.length; i++) if (predB(nums[i])) cnt++;
+      return direction === 'gte' ? cnt >= threshold : cnt <= threshold;
+    });
+
+  const origLine2V1Diff =
+    outputMode === 'two' && scheme === 'A' && compInfo
+      ? evalLine2Flags(origNums, compC1!.test).some((v, i) => v !== evalLine2Flags(origNums, compCond!.test)[i])
+      : false;
+  const origLine2V2Diff =
+    outputMode === 'two' && scheme === 'A' && compInfo
+      ? evalLine2Flags(origNums, compC2!.test).some((v, i) => v !== evalLine2Flags(origNums, compCond!.test)[i])
+      : false;
+
+  const catchesOrNoParensL3 = (suiteNums: number[][], expArr: string[]): boolean => {
+    if (!compC1 || !compC2 || compConn !== 'or' || (agg !== 'max' && agg !== 'min')) return true;
+    const isMax = agg === 'max';
+    return suiteNums.some((nums, idx) => {
+      const expFirst = expArr[idx].split('\n')[0];
+      if (expFirst === 'NO') return false;
+      let res = isMax ? (isIntegerMode ? -LIMIT - 1 : 0) : LIMIT + 1;
+      for (let i = 0; i < nums.length; i++) {
+        const x = nums[i];
+        if (compC1.test(x) || (compC2.test(x) && (isMax ? x > res : x < res))) {
+          res = x;
+        }
+      }
+      return String(res) !== expFirst;
+    });
+  };
+  const origNeedsV4 =
+    compPlace === 'a' && compConn === 'or' && (agg === 'max' || agg === 'min') && catchesOrNoParensL3(origNums, origExp);
+
+  // Output-mode specific role baselines
+  const origSingleRoles =
+    outputMode === 'one'
+      ? origNums.map((nums) => {
+          const c = nums.filter(condA!.test).length;
+          return c === 0 ? 0 : c === 1 ? 1 : 2;
+        })
+      : [];
+  const origSingleAllTrap =
+    outputMode === 'one' &&
+    origNums.every((nums) => {
+      const sub = nums.filter(condA!.test);
+      if (sub.length === 0) return true;
+      const g = agg === 'max' ? Math.max(...nums) : Math.min(...nums);
+      const e = agg === 'max' ? Math.max(...sub) : Math.min(...sub);
+      return e !== g;
+    });
+  const origSingleHasSpecial =
+    outputMode === 'one' &&
+    isIntegerMode &&
+    origNums.some((nums) => {
+      const sub = nums.filter(condA!.test);
+      return sub.length > 0 && (agg === 'max' ? sub.every((x) => x < 0) : sub.every((x) => x > 0));
+    });
+
+  const analyzeIndexTest = (nums: number[]) => {
+    let found = false;
+    let bestVal = 0;
+    let bestIdx = 0;
+    for (let i = 0; i < nums.length; i++) {
+      const x = nums[i];
+      if (condA!.test(x)) {
+        if (!found || (agg === 'max' ? x > bestVal : x < bestVal)) {
+          bestVal = x;
+          bestIdx = i + 1;
+          found = true;
+        }
+      }
+    }
+    const idxBest: number[] = [];
+    if (found) {
+      for (let i = 0; i < nums.length; i++) {
+        if (nums[i] === bestVal) idxBest.push(i + 1);
+      }
+    }
+    let hasLater = false;
+    if (found) {
+      for (let i = bestIdx; i < nums.length; i++) {
+        if (condA!.test(nums[i])) {
+          hasLater = true;
+          break;
+        }
+      }
+    }
+    const isDupMax = idxBest.length >= 2 && idxBest[1] >= idxBest[0] + 2;
+    return { found, bestVal, bestIdx, idxBest, hasLater, isDupMax };
+  };
+
+  const origIndexRoles =
+    outputMode === 'pair'
+      ? origNums.map((nums) => {
+          const info = analyzeIndexTest(nums);
+          if (info.isDupMax) return 'dupMax' as const;
+          if (info.bestIdx === 1) return 'firstPos' as const;
+          if (info.bestIdx === nums.length) return 'lastPos' as const;
+          return 'laterSuitable' as const;
+        })
+      : [];
+
+  // Flag invariants
+  const evalTrapDiffForTest = (nums: number[]): boolean => {
+    const bNums = nums.filter(condB!.test);
+    if (bNums.length === 0) return true;
+    let line1 = '';
+    if (scheme === 'A') {
+      if (agg === 'avg') {
+        const s = nums.reduce((a, b) => a + b, 0);
+        const a10 = Math.floor((10 * s + Math.floor(nums.length / 2)) / nums.length);
+        line1 = `${Math.floor(a10 / 10)}.${Math.abs(a10 % 10)}`;
+      } else if (agg === 'sum') line1 = String(nums.reduce((a, b) => a + b, 0));
+      else if (agg === 'max') line1 = String(Math.max(...nums));
+      else line1 = String(Math.min(...nums));
+    } else {
+      const aNums = nums.filter(condA!.test);
+      if (agg === 'sum') line1 = String(aNums.reduce((a, b) => a + b, 0));
+      else if (agg === 'count') line1 = String(aNums.length);
+      else if (agg === 'max') line1 = aNums.length === 0 ? String(isIntegerMode ? -LIMIT - 1 : 0) : String(Math.max(...aNums));
+      else line1 = aNums.length === 0 ? String(LIMIT + 1) : String(Math.min(...aNums));
+    }
+    let trapLine1 = '';
+    if (agg === 'avg') {
+      const sB = bNums.reduce((a, b) => a + b, 0);
+      const a10B = Math.floor((10 * sB + Math.floor(bNums.length / 2)) / bNums.length);
+      trapLine1 = `${Math.floor(a10B / 10)}.${Math.abs(a10B % 10)}`;
+    } else if (agg === 'sum') trapLine1 = String(bNums.reduce((a, b) => a + b, 0));
+    else if (agg === 'count') trapLine1 = String(bNums.length);
+    else if (agg === 'max') trapLine1 = String(Math.max(...bNums));
+    else trapLine1 = String(Math.min(...bNums));
+    return line1 !== trapLine1;
+  };
+
+  const origCnts = outputMode === 'two' ? origNums.map((n) => n.filter(condB!.test).length) : [];
+  const origRequiredCnts =
+    outputMode === 'two'
+      ? [threshold, threshold > 1 ? threshold - 1 : -1, 0, threshold + 1].filter(
+          (v) => v >= 0 && origCnts.includes(v)
+        )
+      : [];
+  const origHasYes = outputMode === 'two' && origExp.some((e) => e.endsWith('YES'));
+  const origHasNo = outputMode === 'two' && origExp.some((e) => e.endsWith('NO'));
+  const origTrapCount = outputMode === 'two' ? origNums.filter(evalTrapDiffForTest).length : 0;
+  const origNZTrapCount =
+    outputMode === 'two' ? origNums.filter((n) => n.some(condB!.test) && evalTrapDiffForTest(n)).length : 0;
+  const origAllNZTrap =
+    outputMode === 'two' && origNums.every((n) => !n.some(condB!.test) || evalTrapDiffForTest(n));
+  const origSchemeBNonEmptyMaxMin =
+    outputMode === 'two' && scheme === 'B' && (agg === 'max' || agg === 'min') && origNums.every((n) => n.some(condA!.test));
+  const origCatchesC =
+    outputMode === 'two' &&
+    !sameBoundaryOutputs(origExp, evalL3(origNums, undefined, { kOpOverride: direction === 'gte' ? '>' : '<' }));
+
+  const minLen = outputMode === 'pair' ? 3 : 2;
+  const mutantById = new Map(nonEquivMutants.map((mm) => [mm.id, mm]));
+
+  let curNums = origNums.map((n) => [...n]);
+  let curExp = [...origExp];
+  let curCnts = [...origCnts];
+  let curTraps = outputMode === 'two' ? curNums.map(evalTrapDiffForTest) : [];
+  const curV0A = origV0ADiffers ? evalL3(curNums, undefined, { predAOverride: () => true }) : [];
+  const curV0B = origV0BDiffers ? evalL3(curNums, undefined, { predBOverride: () => true }) : [];
+  const curV1 = origV1Differs ? evalCompVariant(curNums, compC1!.test) : [];
+  const curV2 = origV2Differs ? evalCompVariant(curNums, compC2!.test) : [];
+  const curAnd = origAndDiffers ? evalCompVariant(curNums, (x) => compC1!.test(x) && compC2!.test(x)) : [];
+  const curCatchC = origCatchesC ? evalL3(curNums, undefined, { kOpOverride: direction === 'gte' ? '>' : '<' }) : [];
+  const curMutCache = new Map<string, string[]>();
+
+  const caughtIds = new Set<string>();
+  let replPoolCache: number[] | null = null;
+
+  const getReplPool = (): number[] => {
+    if (replPoolCache) return replPoolCache;
+    const buckets: number[][] = Array.from({ length: 32 }, () => []);
+    const hasB = condB !== null;
+    const hasA = condA !== null;
+    const hasC1 = compC1 !== null;
+    const hasC2 = compC2 !== null;
+    for (let x = minAllowed; x <= maxAllowed; x++) {
+      if (x === 0) continue;
+      let bKey = x < 0 ? 4 : 0;
+      if (hasB && condB!.test(x)) bKey |= 1;
+      if (hasA && condA!.test(x)) bKey |= 2;
+      if (hasC1 && compC1!.test(x)) bKey |= 8;
+      if (hasC2 && compC2!.test(x)) bKey |= 16;
+      buckets[bKey].push(x);
+    }
+    const picked: number[] = [];
+    const seen = new Set<number>();
+    for (let b = 0; b < 32; b++) {
+      const arr = buckets[b];
+      if (arr.length === 0) continue;
+      const choices = [arr[0], arr[Math.floor(arr.length / 2)], arr[arr.length - 1], extraRng.pick(arr)];
+      for (const c of choices) {
+        if (!seen.has(c)) {
+          seen.add(c);
+          picked.push(c);
+        }
+      }
+    }
+    replPoolCache = picked;
+    return picked;
+  };
+
+  // Process Part A ('a') before Part B ('b')
+  const orderedMutants = [
+    ...nonEquivMutants.filter((m) => m.place === 'a'),
+    ...nonEquivMutants.filter((m) => m.place === 'b'),
+  ];
+
+  for (const m of orderedMutants) {
+    const mPredA = m.place === 'a' ? m.testMutated : basePredA;
+    const mPredB = m.place === 'b' ? m.testMutated : basePredB;
+    const curMut = curNums.map((nums) => evalSingleL3(nums, mPredA, mPredB, baseKOp));
+    if (!sameBoundaryOutputs(curExp, curMut)) {
+      caughtIds.add(m.id);
+      curMutCache.set(m.id, curMut);
+      continue;
+    }
+
+    const T = m.threshold;
+    let fixed = false;
+
+    const tryCand = (tIdx: number, newNums: number[]): boolean => {
+      if (newNums.length < minLen || newNums.length > NMAX) return false;
+      for (let i = 0; i < newNums.length; i++) {
+        const x = newNums[i];
+        if (!Number.isInteger(x) || x === 0 || x < minAllowed || x > maxAllowed) return false;
+      }
+      if (outputMode === 'two' && scheme === 'A' && agg === 'avg') {
+        let s = 0;
+        for (let i = 0; i < newNums.length; i++) s += newNums[i];
+        if (Math.abs(20 * s) % (2 * newNums.length) === newNums.length) return false;
+      }
+
+      // Single-test check first (fastest rejection)
+      const newExpSingle = evalSingleL3(newNums, basePredA, basePredB, baseKOp);
+      if (newExpSingle === '__INVALID__') return false;
+      const newMutSingle = evalSingleL3(newNums, mPredA, mPredB, baseKOp);
+      if (newExpSingle === newMutSingle) return false;
+
+      // Single-test role checks
+      if (outputMode === 'one') {
+        const sub = newNums.filter(condA!.test);
+        const roleBucket = sub.length === 0 ? 0 : sub.length === 1 ? 1 : 2;
+        if (roleBucket !== origSingleRoles[tIdx]) return false;
+        if (origSingleAllTrap && sub.length >= 1) {
+          const g = agg === 'max' ? Math.max(...newNums) : Math.min(...newNums);
+          const e = agg === 'max' ? Math.max(...sub) : Math.min(...sub);
+          if (e === g) return false;
+        }
+      } else if (outputMode === 'pair') {
+        const info = analyzeIndexTest(newNums);
+        if (!info.found) return false;
+        const role = origIndexRoles[tIdx];
+        if (role === 'dupMax') {
+          if (!info.isDupMax) return false;
+        } else {
+          if (info.idxBest.length !== 1) return false;
+          if (role === 'firstPos' && info.bestIdx !== 1) return false;
+          if (role === 'lastPos' && info.bestIdx !== newNums.length) return false;
+          if (role === 'laterSuitable' && !info.hasLater) return false;
+        }
+      } else {
+        let newCntB = 0;
+        for (let i = 0; i < newNums.length; i++) if (condB!.test(newNums[i])) newCntB++;
+        for (const reqV of origRequiredCnts) {
+          let hasReq = newCntB === reqV;
+          if (!hasReq) {
+            for (let j = 0; j < 5; j++) {
+              if (j !== tIdx && curCnts[j] === reqV) {
+                hasReq = true;
+                break;
+              }
+            }
+          }
+          if (!hasReq) return false;
+        }
+        if (origAllNZTrap && newCntB > 0 && !evalTrapDiffForTest(newNums)) return false;
+        if (origSchemeBNonEmptyMaxMin && !newNums.some(condA!.test)) return false;
+      }
+
+      const cand = curNums.map((a, idx) => (idx === tIdx ? newNums : a));
+      const candExp = curExp.map((v, idx) => (idx === tIdx ? newExpSingle : v));
+
+      if (origHasNeg) {
+        let hasNeg = false;
+        outerNeg: for (let j = 0; j < 5; j++) {
+          const arr = cand[j];
+          for (let i = 0; i < arr.length; i++) {
+            if (arr[i] < 0) { hasNeg = true; break outerNeg; }
+          }
+        }
+        if (!hasNeg) return false;
+      }
+
+      if (origV0ADiffers) {
+        const v0Single = evalSingleL3(newNums, () => true, basePredB, baseKOp);
+        const candV0 = curV0A.map((v, idx) => (idx === tIdx ? v0Single : v));
+        if (sameBoundaryOutputs(candExp, candV0)) return false;
+      }
+      if (origV0BDiffers) {
+        const v0Single = evalSingleL3(newNums, basePredA, () => true, baseKOp);
+        const candV0 = curV0B.map((v, idx) => (idx === tIdx ? v0Single : v));
+        if (sameBoundaryOutputs(candExp, candV0)) return false;
+      }
+
+      if (compInfo && origCompVenn) {
+        let hA = false, hB = false, hBoth = false, hNeither = false, hNeg = false;
+        for (let j = 0; j < 5; j++) {
+          const arr = cand[j];
+          for (let i = 0; i < arr.length; i++) {
+            const x = arr[i];
+            const c1 = compC1!.test(x);
+            const c2 = compC2!.test(x);
+            if (c1 && !c2) hA = true;
+            else if (!c1 && c2) hB = true;
+            else if (c1 && c2) hBoth = true;
+            else hNeither = true;
+            if (x < 0 && origCompVenn.hasNegMatchOrNon) {
+              const cc = compCond!.test(x);
+              if (cc || !cc) hNeg = true;
+            }
+          }
+        }
+        if (origCompVenn.hasAOnly && !hA) return false;
+        if (origCompVenn.hasBOnly && !hB) return false;
+        if (origCompVenn.hasBoth && !hBoth) return false;
+        if (origCompVenn.hasNeither && !hNeither) return false;
+        if (origCompVenn.hasNegMatchOrNon && !hNeg) return false;
+
+        if (origV1Differs) {
+          const s1 = compPlace === 'a'
+            ? evalSingleL3(newNums, compC1!.test, basePredB, baseKOp)
+            : evalSingleL3(newNums, basePredA, compC1!.test, baseKOp);
+          if (sameBoundaryOutputs(candExp, curV1.map((v, idx) => (idx === tIdx ? s1 : v)))) return false;
+        }
+        if (origV2Differs) {
+          const s2 = compPlace === 'a'
+            ? evalSingleL3(newNums, compC2!.test, basePredB, baseKOp)
+            : evalSingleL3(newNums, basePredA, compC2!.test, baseKOp);
+          if (sameBoundaryOutputs(candExp, curV2.map((v, idx) => (idx === tIdx ? s2 : v)))) return false;
+        }
+        if (origAndDiffers) {
+          const andPred = (x: number) => compC1!.test(x) && compC2!.test(x);
+          const sA = compPlace === 'a'
+            ? evalSingleL3(newNums, andPred, basePredB, baseKOp)
+            : evalSingleL3(newNums, basePredA, andPred, baseKOp);
+          if (sameBoundaryOutputs(candExp, curAnd.map((v, idx) => (idx === tIdx ? sA : v)))) return false;
+        }
+        if (origLine2V1Diff) {
+          const f1 = evalLine2Flags(cand, compC1!.test);
+          const fFull = evalLine2Flags(cand, compCond!.test);
+          if (!f1.some((v, i) => v !== fFull[i])) return false;
+        }
+        if (origLine2V2Diff) {
+          const f2 = evalLine2Flags(cand, compC2!.test);
+          const fFull = evalLine2Flags(cand, compCond!.test);
+          if (!f2.some((v, i) => v !== fFull[i])) return false;
+        }
+        if (origNeedsV4 && !catchesOrNoParensL3(cand, candExp)) return false;
+      }
+
+      if (outputMode === 'one' && origSingleHasSpecial) {
+        const okSpecial = cand.some((nums) => {
+          const sub = nums.filter(condA!.test);
+          return sub.length > 0 && (agg === 'max' ? sub.every((x) => x < 0) : sub.every((x) => x > 0));
+        });
+        if (!okSpecial) return false;
+      }
+
+      let newTrapBool = false;
+      if (outputMode === 'two') {
+        if (origHasYes && !candExp.some((e) => e.endsWith('YES'))) return false;
+        if (origHasNo && !candExp.some((e) => e.endsWith('NO'))) return false;
+        newTrapBool = evalTrapDiffForTest(newNums);
+        let tCount = 0;
+        let nzTCount = 0;
+        for (let j = 0; j < 5; j++) {
+          const isTrap = j === tIdx ? newTrapBool : curTraps[j];
+          if (isTrap) {
+            tCount++;
+            if (cand[j].some(condB!.test)) nzTCount++;
+          }
+        }
+        if (tCount < Math.min(3, origTrapCount)) return false;
+        if (nzTCount < Math.min(2, origNZTrapCount)) return false;
+        if (origCatchesC) {
+          const sC = evalSingleL3(newNums, basePredA, basePredB, direction === 'gte' ? '>' : '<');
+          if (sameBoundaryOutputs(candExp, curCatchC.map((v, idx) => (idx === tIdx ? sC : v)))) return false;
+        }
+      }
+
+      const prevUpdatedMuts: Array<[string, string[]]> = [];
+      for (const id of caughtIds) {
+        const pm = mutantById.get(id);
+        if (pm) {
+          const pmPredA = pm.place === 'a' ? pm.testMutated : basePredA;
+          const pmPredB = pm.place === 'b' ? pm.testMutated : basePredB;
+          const prevArr = curMutCache.get(id)!;
+          const sPm = evalSingleL3(newNums, pmPredA, pmPredB, baseKOp);
+          const nextArr = prevArr.map((v, idx) => (idx === tIdx ? sPm : v));
+          if (sameBoundaryOutputs(candExp, nextArr)) return false;
+          prevUpdatedMuts.push([id, nextArr]);
+        }
+      }
+
+      // Commit accepted candidate & update caches
+      curNums = cand;
+      curExp = candExp;
+      if (outputMode === 'two') {
+        let newCntB = 0;
+        for (let i = 0; i < newNums.length; i++) if (condB!.test(newNums[i])) newCntB++;
+        curCnts[tIdx] = newCntB;
+        curTraps[tIdx] = newTrapBool;
+      }
+      if (origV0ADiffers) curV0A[tIdx] = evalSingleL3(newNums, () => true, basePredB, baseKOp);
+      if (origV0BDiffers) curV0B[tIdx] = evalSingleL3(newNums, basePredA, () => true, baseKOp);
+      if (origV1Differs) {
+        curV1[tIdx] = compPlace === 'a'
+          ? evalSingleL3(newNums, compC1!.test, basePredB, baseKOp)
+          : evalSingleL3(newNums, basePredA, compC1!.test, baseKOp);
+      }
+      if (origV2Differs) {
+        curV2[tIdx] = compPlace === 'a'
+          ? evalSingleL3(newNums, compC2!.test, basePredB, baseKOp)
+          : evalSingleL3(newNums, basePredA, compC2!.test, baseKOp);
+      }
+      if (origAndDiffers) {
+        const andPred = (x: number) => compC1!.test(x) && compC2!.test(x);
+        curAnd[tIdx] = compPlace === 'a'
+          ? evalSingleL3(newNums, andPred, basePredB, baseKOp)
+          : evalSingleL3(newNums, basePredA, andPred, baseKOp);
+      }
+      if (origCatchesC) curCatchC[tIdx] = evalSingleL3(newNums, basePredA, basePredB, direction === 'gte' ? '>' : '<');
+      for (const [id, arr] of prevUpdatedMuts) curMutCache.set(id, arr);
+      curMutCache.set(m.id, curMut.map((v, idx) => (idx === tIdx ? newMutSingle : v)));
+      caughtIds.add(m.id);
+      fixed = true;
+      return true;
+    };
+
+    // Pass 1: 1-element replacement with T across tests 2..5 (indices 1..4)
+    for (const tIdx of [1, 2, 3, 4]) {
+      const nums = curNums[tIdx];
+      for (let pos = 0; pos < nums.length; pos++) {
+        if (nums[pos] === T) continue;
+        const cand = [...nums];
+        cand[pos] = T;
+        if (tryCand(tIdx, cand)) break;
+      }
+      if (fixed) break;
+    }
+
+    // Pass 2: append T at the end across tests 2..5
+    if (!fixed) {
+      for (const tIdx of [1, 2, 3, 4]) {
+        const nums = curNums[tIdx];
+        if (nums.length + 1 > NMAX) continue;
+        if (tryCand(tIdx, [...nums, T])) break;
+      }
+    }
+
+    // Pass 2.5 (Part A max/min): place T and neutralize up to 2 extreme blockers in one test in 2..5
+    if (!fixed && m.place === 'a' && condA && (agg === 'max' || agg === 'min')) {
+      const pool = getReplPool();
+      const nonACandidates = pool.filter((v) => !condA.test(v));
+      if (nonACandidates.length > 0) {
+        for (const tIdx of [1, 2, 3, 4]) {
+          const nums = curNums[tIdx];
+          const blockers: number[] = [];
+          for (let i = 0; i < nums.length; i++) {
+            const x = nums[i];
+            if (condA.test(x) && (agg === 'max' ? x > T : x < T)) blockers.push(i);
+          }
+          if (blockers.length >= 1 && blockers.length <= 3) {
+            const pickNeutral = (origVal: number): number[] => {
+              if (!condB) return nonACandidates.slice(0, 3);
+              const wantB = condB.test(origVal);
+              const sameB = nonACandidates.filter((v) => condB.test(v) === wantB);
+              return (sameB.length > 0 ? sameB : nonACandidates).slice(0, 3);
+            };
+            // Case 1: put T into blockers[0] and neutralize remaining blockers
+            if (blockers.length <= 3) {
+              const bRest = blockers.slice(1);
+              if (bRest.length === 1) {
+                for (const r1 of pickNeutral(nums[bRest[0]])) {
+                  const cand = [...nums];
+                  cand[blockers[0]] = T;
+                  cand[bRest[0]] = r1;
+                  if (tryCand(tIdx, cand)) break;
+                }
+              } else if (bRest.length === 2) {
+                for (const r1 of pickNeutral(nums[bRest[0]])) {
+                  for (const r2 of pickNeutral(nums[bRest[1]])) {
+                    const cand = [...nums];
+                    cand[blockers[0]] = T;
+                    cand[bRest[0]] = r1;
+                    cand[bRest[1]] = r2;
+                    if (tryCand(tIdx, cand)) break;
+                  }
+                  if (fixed) break;
+                }
+              }
+            }
+            // Case 2: neutralize ALL blockers (if <= 2) and put T in another slot or append
+            if (!fixed && blockers.length <= 2) {
+              const altPos = nums.findIndex((_, idx) => !blockers.includes(idx) && nums[idx] !== T);
+              if (blockers.length === 1 && altPos !== -1) {
+                for (const r1 of pickNeutral(nums[blockers[0]])) {
+                  const cand = [...nums];
+                  cand[blockers[0]] = r1;
+                  cand[altPos] = T;
+                  if (tryCand(tIdx, cand)) break;
+                }
+              } else if (blockers.length === 2 && altPos !== -1) {
+                for (const r1 of pickNeutral(nums[blockers[0]])) {
+                  for (const r2 of pickNeutral(nums[blockers[1]])) {
+                    const cand = [...nums];
+                    cand[blockers[0]] = r1;
+                    cand[blockers[1]] = r2;
+                    cand[altPos] = T;
+                    if (tryCand(tIdx, cand)) break;
+                  }
+                  if (fixed) break;
+                }
+              }
+            }
+          }
+          if (fixed) break;
+        }
+      }
+    }
+
+    // Pass 3 (Part B only): up to 2 replacements on one test in 2..5 to reach boundary cntB
+    if (!fixed && m.place === 'b' && condB) {
+      const tMatchesB = condB.test(T) ? 1 : 0;
+      const neededCntB = tMatchesB === 1
+        ? (direction === 'gte' ? threshold : threshold + 1)
+        : (direction === 'gte' ? threshold - 1 : threshold);
+      const pool = getReplPool();
+      const bMatchesCache = pool.map((v) => (condB.test(v) ? 1 : 0));
+
+      for (const tIdx of [1, 2, 3, 4]) {
+        const nums = curNums[tIdx];
+        const baseCntB = nums.reduce((acc, x) => acc + (condB.test(x) ? 1 : 0), 0);
+        for (let pos1 = 0; pos1 < nums.length; pos1++) {
+          if (nums[pos1] === T) continue;
+          const cntAfterPos1 = baseCntB - (condB.test(nums[pos1]) ? 1 : 0) + tMatchesB;
+          for (let pos2 = 0; pos2 < nums.length; pos2++) {
+            if (pos2 === pos1) continue;
+            const needReplB = neededCntB - (cntAfterPos1 - (condB.test(nums[pos2]) ? 1 : 0));
+            if (needReplB !== 0 && needReplB !== 1) continue;
+            for (let ri = 0; ri < pool.length; ri++) {
+              if (bMatchesCache[ri] !== needReplB) continue;
+              const cand = [...nums];
+              cand[pos1] = T;
+              cand[pos2] = pool[ri];
+              if (tryCand(tIdx, cand)) break;
+            }
+            if (fixed) break;
+          }
+          if (fixed) break;
+        }
+        if (fixed) break;
+      }
+    }
+  }
+
+  return curNums.map((nums, idx) => {
+    if (idx === 0) return tests[0];
+    return {
+      input: loopKind === 'while' ? `${nums.join('\n')}\n0` : `${nums.length}\n${nums.join('\n')}`,
+      expected: curExp[idx],
+      nums,
+    };
+  });
+}
+
 function buildTask16L3Data(
   LIMIT: number,
   NMAX: number,
@@ -4828,6 +5664,21 @@ function buildTask16L3Data(
     : null;
   const sampleInput = shortSample ? shortSample.input : tests[0].input;
   const sampleOutput = shortSample ? shortSample.expected : tests[0].expected;
+
+  tests = applyL3BoundaryImplanting(
+    LIMIT,
+    NMAX,
+    isIntegerMode,
+    agg,
+    scheme,
+    threshold,
+    direction,
+    condA,
+    condB,
+    tests,
+    outputMode,
+    loopKind
+  );
 
   if (outputMode === 'pair') {
     const seqTypeStr = isIntegerMode ? 'целых' : 'натуральных';
