@@ -43,9 +43,13 @@ export interface Task16DiagnosticMeta {
   totalConditionAttempts?: number;
   fallbackUsed?: boolean;
   isIntegerMode?: boolean;
-  connective?: 'and' | 'or';
+  connective?: 'single' | 'and' | 'or';
+  condFamilies?: string[];
   orPairKind?: 'diff_families' | 'div_div' | 'compare_range';
+  compoundPairKind?: 'diff_families' | 'div_div' | 'compare_range';
   outputMode?: 'single' | 'two';
+  outputShape?: 'single' | 'flag' | 'index';
+  aggregation?: 'sum' | 'count' | 'max' | 'min' | 'avg';
   secondAggregation?: 'sum' | 'count' | 'max' | 'min';
   inputMode?: 'n_for' | 'sentinel_zero' | 'fixed_k';
   fixedK?: number;
@@ -1085,6 +1089,12 @@ interface Condition {
   compareSub?: 'gt' | 'lt' | 'gte' | 'lte';
   compareX?: number;
   digitSub?: 'two_digit' | 'three_digit';
+  compoundInfo?: {
+    connective: 'and' | 'or';
+    pairKind: 'diff_families' | 'div_div' | 'compare_range';
+    cond1: Condition;
+    cond2: Condition;
+  };
 }
 
 function formatNum(x: number): string {
@@ -4361,7 +4371,20 @@ function buildTask16L3Data(
         `— Обработка завершающего нуля: ноль является признаком конца ввода и не должен влиять на результат или позицию.\n` +
         `— Увеличение счётчика i только для подходящих чисел: номер i должен увеличиваться на каждом шаге цикла для ВСЕХ чисел последовательности.`;
 
-    const l3Conds = [condA, condB].filter((c): c is Condition => Boolean(c));
+    const l3CompPair = condA?.compoundInfo;
+    if (cppCode.includes('abs(')) {
+      cppCode = cppCode.replace('#include <iostream>\n', '#include <iostream>\n#include <cstdlib>\n');
+    }
+    const hintWithCompound = l3CompPair?.connective === 'or'
+      ? hint + '\nУсловия объединяются связкой «ИЛИ» (достаточно выполнения хотя бы одного из них). При использовании составного условия с «ИЛИ» в одном выражении с дополнительными проверками обязательно ставьте скобки вокруг части с or / ||.'
+      : l3CompPair?.connective === 'and'
+        ? hint + '\nОба условия отбора должны выполняться одновременно (логическая связка «И»).'
+        : hint;
+    const explanationWithCompound = l3CompPair?.connective === 'or'
+      ? explanation + `\n— При связке «или» объединяйте оба условия в одном if с помощью or / ||, а при записи составного условия с x ${compOp} ${varName} в одном выражении заключайте часть с «или» в скобки (у and приоритет выше, чем у or).`
+      : explanation;
+
+    const l3Conds = l3CompPair ? [l3CompPair.cond1, l3CompPair.cond2] : [condA, condB].filter((c): c is Condition => Boolean(c));
     return {
       kind: loopKind,
       aggregation: agg,
@@ -4374,10 +4397,16 @@ function buildTask16L3Data(
         pascal: pasCode,
         cpp: cppCode
       },
-      hint,
-      explanation,
+      hint: hintWithCompound,
+      explanation: explanationWithCompound,
       meta: {
         families: l3Conds.map((c) => c.family),
+        condFamilies: l3Conds.map((c) => c.diagFamily ?? c.family),
+        connective: l3CompPair ? l3CompPair.connective : 'single',
+        negatedFlags: l3Conds.map((c) => Boolean(c.negated)),
+        ...(l3CompPair ? { compoundPairKind: l3CompPair.pairKind } : {}),
+        outputShape: 'index',
+        aggregation: agg,
         isIntegerMode,
       }
     };
@@ -4583,7 +4612,20 @@ function buildTask16L3Data(
         `— Использование логического флага (found): начальное значение False, при найденном элементе меняется на True.\n` +
         `— Инициализация начальным экстремумом: присвоить переменной заведомо невозможное значение (например, ${initExample}), а в конце проверить, изменилось ли значение переменной.`;
 
-    const l3CondsOne = [condA, condB].filter((c): c is Condition => Boolean(c));
+    const l3CompOne = condA?.compoundInfo;
+    if (cppCode.includes('abs(')) {
+      cppCode = cppCode.replace('#include <iostream>\n', '#include <iostream>\n#include <cstdlib>\n');
+    }
+    const hintOneFinal = l3CompOne?.connective === 'or'
+      ? hint + '\nУсловия объединяются связкой «ИЛИ» (достаточно выполнения хотя бы одного из них). При записи составного условия с дополнительными проверками обязательно заключайте «или» в скобки.'
+      : l3CompOne?.connective === 'and'
+        ? hint + '\nОба условия отбора должны выполняться одновременно (логическая связка «И»).'
+        : hint;
+    const explanationOneFinal = l3CompOne?.connective === 'or'
+      ? explanation + `\n\nДополнительно: при связке «или» оба условия проверяются внутри одного общего if через or / ||; если сочетать проверку условия с сравнением x ${compOp} ${varName} в одном заголовке if, часть с «или» обязательно берется в скобки (приоритет and выше or).`
+      : explanation;
+
+    const l3CondsOne = l3CompOne ? [l3CompOne.cond1, l3CompOne.cond2] : [condA, condB].filter((c): c is Condition => Boolean(c));
     return {
       kind: loopKind,
       aggregation: agg,
@@ -4596,10 +4638,16 @@ function buildTask16L3Data(
         pascal: pasCode,
         cpp: cppCode
       },
-      hint,
-      explanation,
+      hint: hintOneFinal,
+      explanation: explanationOneFinal,
       meta: {
         families: l3CondsOne.map((c) => c.family),
+        condFamilies: l3CondsOne.map((c) => c.diagFamily ?? c.family),
+        connective: l3CompOne ? l3CompOne.connective : 'single',
+        negatedFlags: l3CondsOne.map((c) => Boolean(c.negated)),
+        ...(l3CompOne ? { compoundPairKind: l3CompOne.pairKind } : {}),
+        outputShape: 'single',
+        aggregation: agg,
         isIntegerMode,
       }
     };
@@ -4677,6 +4725,11 @@ function buildTask16L3Data(
     let pasAggBody = '';
     let cppAggBody = '';
 
+    const cppStandalone = (c: Condition): string =>
+      c.compoundInfo?.connective === 'or' && c.cpp.startsWith('(') && c.cpp.endsWith(')')
+        ? c.cpp.slice(1, -1)
+        : c.cpp;
+
     if (scheme === 'A') {
       if (agg === 'avg' || agg === 'sum') {
         pyAggBody = 's += x\n';
@@ -4695,11 +4748,11 @@ function buildTask16L3Data(
       if (agg === 'sum') {
         pyAggBody = `if ${condA!.py}:\n        s += x\n`;
         pasAggBody = `    if ${condA!.pas} then\n      s := s + x;\n`;
-        cppAggBody = `        if (${condA!.cpp}) s += x;\n`;
+        cppAggBody = `        if (${cppStandalone(condA!)}) s += x;\n`;
       } else if (agg === 'count') {
         pyAggBody = `if ${condA!.py}:\n        cnt_agg += 1\n`;
         pasAggBody = `    if ${condA!.pas} then\n      cnt_agg := cnt_agg + 1;\n`;
-        cppAggBody = `        if (${condA!.cpp}) cnt_agg++;\n`;
+        cppAggBody = `        if (${cppStandalone(condA!)}) cnt_agg++;\n`;
       } else if (agg === 'max') {
         pyAggBody = `if ${condA!.py} and x > mx:\n        mx = x\n`;
         pasAggBody = `    if (${condA!.pas}) and (x > mx) then\n      mx := x;\n`;
@@ -4801,7 +4854,7 @@ function buildTask16L3Data(
         preambleCppA +
         cppAggBody +
         preambleCppB +
-        `        if (${condB.cpp}) {\n` +
+        `        if (${cppStandalone(condB)}) {\n` +
         `            cnt_flag++;\n` +
         `        }\n` +
         `    }\n` +
@@ -4880,7 +4933,7 @@ function buildTask16L3Data(
           `        cnt_all++;\n` +
           `        s += x;\n` +
           preambleCppB +
-          `        if (${condB.cpp}) {\n` +
+          `        if (${cppStandalone(condB)}) {\n` +
           `            cnt_flag++;\n` +
           `        }\n` +
           `        cin >> x;\n` +
@@ -4961,7 +5014,7 @@ function buildTask16L3Data(
           preambleCppA +
           cppAggBody +
           preambleCppB +
-          `        if (${condB.cpp}) {\n` +
+          `        if (${cppStandalone(condB)}) {\n` +
           `            cnt_flag++;\n` +
           `        }\n` +
           `        cin >> x;\n` +
@@ -4994,28 +5047,32 @@ function buildTask16L3Data(
         `После завершения цикла выведите результат агрегации в первой строке и «YES»/«NO» во второй.` +
         (agg === 'avg' ? '\nДля вычисления среднего с 1 знаком после запятой ведите также счётчик всех обработанных элементов и используйте целочисленную формулу с округлением.' : '');
 
-    let aggStep4 = '';
+    let aggStepText = '';
     if (scheme === 'A') {
-      if (agg === 'avg') aggStep4 = '4. Вычислять сумму s всех элементов последовательности.';
-      else if (agg === 'sum') aggStep4 = '4. Добавлять x к общей сумме s.';
-      else if (agg === 'max') aggStep4 = '4. Если x > mx, обновлять значение максимума mx = x.';
-      else if (agg === 'min') aggStep4 = '4. Если x < mn, обновлять значение минимума mn = x.';
+      if (agg === 'avg') aggStepText = 'Вычислять сумму s всех элементов последовательности.';
+      else if (agg === 'sum') aggStepText = 'Добавлять x к общей сумме s.';
+      else if (agg === 'max') aggStepText = 'Если x > mx, обновлять значение максимума mx = x.';
+      else if (agg === 'min') aggStepText = 'Если x < mn, обновлять значение минимума mn = x.';
     } else {
-      if (agg === 'sum') aggStep4 = `4. Если x ${condA!.textSingular}, добавлять x к общей сумме s.`;
-      else if (agg === 'count') aggStep4 = `4. Если x ${condA!.textSingular}, увеличивать счётчик cnt_agg на 1.`;
-      else if (agg === 'max') aggStep4 = `4. Если x ${condA!.textSingular} и x > mx, обновлять значение максимума mx = x.`;
-      else if (agg === 'min') aggStep4 = `4. Если x ${condA!.textSingular} и x < mn, обновлять значение минимума mn = x.`;
+      if (agg === 'sum') aggStepText = `Если x ${condA!.textSingular}, добавлять x к общей сумме s.`;
+      else if (agg === 'count') aggStepText = `Если x ${condA!.textSingular}, увеличивать счётчик cnt_agg на 1.`;
+      else if (agg === 'max') aggStepText = `Если x ${condA!.textSingular} и x > mx, обновлять значение максимума mx = x.`;
+      else if (agg === 'min') aggStepText = `Если x ${condA!.textSingular} и x < mn, обновлять значение минимума mn = x.`;
     }
+
+    const numberSteps = (items: string[]): string => items.map((item, idx) => `${idx + 1}. ${item}`).join('\n');
 
     const explanation = loopKind === 'for'
       ? `Алгоритм решения:\n` +
-        `1. Считать количество элементов N.\n` +
-        `2. Инициализировать переменные для агрегации и счётчик флага (cnt_flag = 0).\n` +
-        `3. В цикле N раз считывать очередной элемент x.\n` +
-        `${aggStep4}\n` +
-        `5. Проверять условие флага (вторая строка): если x удовлетворяет условию, увеличивать cnt_flag на 1.\n` +
-        `6. После завершения цикла выводим сначала результат первой строки, а во второй строке «YES», если ${flagStr}, иначе «NO».\n\n` +
-        `Способы проверки флага:\n` +
+        numberSteps([
+          'Считать количество элементов N.',
+          'Инициализировать переменные для агрегации и счётчик флага (cnt_flag = 0).',
+          'В цикле N раз считывать очередной элемент x.',
+          aggStepText,
+          'Проверять условие флага (вторая строка): если x удовлетворяет условию, увеличивать cnt_flag на 1.',
+          `После завершения цикла выводим сначала результат первой строки, а во второй строке «YES», если ${flagStr}, иначе «NO».`,
+        ]) +
+        `\n\nСпособы проверки флага:\n` +
         `— Основной способ: вести счётчик подходящих элементов и по окончании цикла сравнить его с порогом ${threshold}.\n` +
         `— Альтернативный способ (для порога 1): использовать логическую флаг-переменную, переключаемую в True при первом совпадении.` +
         (agg === 'avg' && scheme === 'A'
@@ -5024,13 +5081,15 @@ function buildTask16L3Data(
           ? `\n\nТипичная ошибка: путать условия для первой и второй строк и вычислять агрегацию по условию флага.`
           : '')
       : `Алгоритм решения:\n` +
-        `1. Инициализировать переменные для агрегации, счётчик флага (cnt_flag = 0) и считать первое число x.\n` +
-        `2. В цикле while x != 0 обрабатывать элементы до появления нуля.\n` +
-        `${aggStep4}\n` +
-        `4. Проверять условие флага (вторая строка): если x удовлетворяет условию, увеличивать cnt_flag на 1.\n` +
-        `5. Считывать следующее число x в конце тела цикла.\n` +
-        `6. После завершения цикла выводим сначала результат первой строки, а во второй строке «YES», если ${flagStr}, иначе «NO».\n\n` +
-        `Способы проверки флага:\n` +
+        numberSteps([
+          'Инициализировать переменные для агрегации, счётчик флага (cnt_flag = 0) и считать первое число x.',
+          'В цикле while x != 0 обрабатывать элементы до появления нуля.',
+          aggStepText,
+          'Проверять условие флага (вторая строка): если x удовлетворяет условию, увеличивать cnt_flag на 1.',
+          'Считывать следующее число x в конце тела цикла.',
+          `После завершения цикла выводим сначала результат первой строки, а во второй строке «YES», если ${flagStr}, иначе «NO».`,
+        ]) +
+        `\n\nСпособы проверки флага:\n` +
         `— Основной способ: вести счётчик подходящих элементов и по окончании цикла сравнить его с порогом ${threshold}.\n` +
         `— Альтернативный способ (для порога 1): использовать логическую флаг-переменную, переключаемую в True при первом совпадении.` +
         (agg === 'avg' && scheme === 'A'
@@ -5039,7 +5098,25 @@ function buildTask16L3Data(
           ? `\n\nТипичная ошибка: путать условия для первой и второй строк и вычислять агрегацию по условию флага.`
           : '');
 
-    const l3CondsTwo = [condA, condB].filter((c): c is Condition => Boolean(c));
+    const l3CompTwo = condA?.compoundInfo ?? condB.compoundInfo;
+    if (cppCode.includes('abs(')) {
+      cppCode = cppCode.replace('#include <iostream>\n', '#include <iostream>\n#include <cstdlib>\n');
+    }
+    let hintTwoFinal = hint;
+    let explanationTwoFinal = explanation;
+    if (l3CompTwo?.connective === 'or') {
+      if (condA?.compoundInfo?.connective === 'or' && (agg === 'max' || agg === 'min')) {
+        hintTwoFinal += '\nУсловия со связкой «ИЛИ» объединяются в одном блоке if с помощью or / ||; при объединении с дополнительной проверкой через and / && обязательно заключайте «ИЛИ» в скобки.';
+        explanationTwoFinal += `\n\nОшибка со скобками при связке «или»: запись вида ${condA.compoundInfo.cond1.py} or ${condA.compoundInfo.cond2.py} and x ${agg === 'max' ? '>' : '<'} ${agg === 'max' ? 'mx' : 'mn'} без скобок неверна, так как у and приоритет выше, чем у or.`;
+      } else {
+        hintTwoFinal += '\nУсловия со связкой «ИЛИ» объединяются в одном блоке if с помощью or / ||.';
+        explanationTwoFinal += '\n\nОшибка двойного учёта при связке «или»: использование двух отдельных проверок if вместо одного условия с or / || приведёт к тому, что число, подходящее под оба условия, будет учтено дважды.';
+      }
+    } else if (l3CompTwo?.connective === 'and') {
+      hintTwoFinal += '\nСоставное условие со связкой «И» требует одновременного выполнения обеих частей.';
+    }
+
+    const l3CondsTwo = l3CompTwo ? [l3CompTwo.cond1, l3CompTwo.cond2] : [condA, condB].filter((c): c is Condition => Boolean(c));
     return {
       kind: loopKind,
       aggregation: agg,
@@ -5052,10 +5129,16 @@ function buildTask16L3Data(
         pascal: pasCode,
         cpp: cppCode
       },
-      hint,
-      explanation,
+      hint: hintTwoFinal,
+      explanation: explanationTwoFinal,
       meta: {
         families: l3CondsTwo.map((c) => c.family),
+        condFamilies: l3CondsTwo.map((c) => c.diagFamily ?? c.family),
+        connective: l3CompTwo ? l3CompTwo.connective : 'single',
+        negatedFlags: l3CondsTwo.map((c) => Boolean(c.negated)),
+        ...(l3CompTwo ? { compoundPairKind: l3CompTwo.pairKind } : {}),
+        outputShape: 'flag',
+        aggregation: agg,
         isIntegerMode,
       }
     };
@@ -5081,7 +5164,21 @@ const HEAVY_FAMILIES: CondFamily[] = [
 
 const INTEGER_FAMILIES: CondFamily[] = ['parity', 'divisibility', 'compare'];
 
-export function generateL3(rng: ReturnType<typeof makeRng>): Task16Data {
+interface L3BaseParams {
+  loopKind: 'for' | 'while';
+  outputMode: 'two' | 'one' | 'pair';
+  LIMIT: number;
+  NMAX: number;
+  agg: 'avg' | 'sum' | 'count' | 'max' | 'min';
+  isIntegerMode: boolean;
+  scheme: 'A' | 'B';
+  threshold: number;
+  direction: 'gte' | 'lte';
+  condA: Condition | null;
+  condB: Condition | null;
+}
+
+function generateBaseL3WithMeta(rng: ReturnType<typeof makeRng>): { data: Task16Data; params: L3BaseParams } {
   for (let attempt = 0; attempt < 200; attempt++) {
     const loopKind = rng.pick(['for', 'while'] as const);
     const outputMode = rng.pick(['two', 'one', 'pair'] as const);
@@ -5279,9 +5376,10 @@ export function generateL3(rng: ReturnType<typeof makeRng>): Task16Data {
 
       if (!validSuite || tests.length < 5) continue;
 
-      return buildTask16L3Data(
-        LIMIT, NMAX, isIntegerMode, agg, 'B', 1, 'gte', condA, null, tests, 'pair', loopKind
-      );
+      return {
+        data: buildTask16L3Data(LIMIT, NMAX, isIntegerMode, agg, 'B', 1, 'gte', condA, null, tests, 'pair', loopKind),
+        params: { loopKind, outputMode, LIMIT, NMAX, agg, isIntegerMode, scheme: 'B', threshold: 1, direction: 'gte', condA, condB: null },
+      };
     } else if (outputMode === 'one') {
       const agg = rng.pick(['max', 'min'] as const);
       const isIntegerMode = rng.pick([true, false]);
@@ -5427,9 +5525,10 @@ export function generateL3(rng: ReturnType<typeof makeRng>): Task16Data {
       // trapDiff гарантирован внутри ретрая генерации nums
       if (!hasZero || !hasOne || ge2Count < 3 || !hasSpecialTest || !sampleValid) continue;
 
-      return buildTask16L3Data(
-        LIMIT, NMAX, isIntegerMode, agg, 'B', 1, 'gte', condA, null, tests, 'one', loopKind
-      );
+      return {
+        data: buildTask16L3Data(LIMIT, NMAX, isIntegerMode, agg, 'B', 1, 'gte', condA, null, tests, 'one', loopKind),
+        params: { loopKind, outputMode, LIMIT, NMAX, agg, isIntegerMode, scheme: 'B', threshold: 1, direction: 'gte', condA, condB: null },
+      };
     } else {
       const scheme = rng.pick(['A', 'B'] as const);
       const agg = scheme === 'A'
@@ -5623,9 +5722,10 @@ export function generateL3(rng: ReturnType<typeof makeRng>): Task16Data {
 
         if (!hasThreshold || !hasZero || !hasThresholdMinus1 || !hasYes || !hasNo || !hasSampleTrapDiff || trapDiffCount < 3 || nonZeroTrapDiffCount < 2) continue;
 
-        return buildTask16L3Data(
-          LIMIT, NMAX, isIntegerMode, agg, scheme, threshold, direction, null, condB, tests, 'two', loopKind
-        );
+        return {
+          data: buildTask16L3Data(LIMIT, NMAX, isIntegerMode, agg, scheme, threshold, direction, null, condB, tests, 'two', loopKind),
+          params: { loopKind, outputMode, LIMIT, NMAX, agg, isIntegerMode, scheme, threshold, direction, condA: null, condB },
+        };
       } else {
         const poolBoth: number[] = [];
         const poolAOnly: number[] = [];
@@ -5763,9 +5863,10 @@ export function generateL3(rng: ReturnType<typeof makeRng>): Task16Data {
 
         if (!hasThreshold || !hasZero || !hasThresholdMinus1 || !hasYes || !hasNo || !hasSampleTrapDiff || trapDiffCount < 3 || nonZeroTrapDiffCount < 2) continue;
 
-        return buildTask16L3Data(
-          LIMIT, NMAX, isIntegerMode, agg, scheme, threshold, direction, condA, condB, tests, 'two', loopKind
-        );
+        return {
+          data: buildTask16L3Data(LIMIT, NMAX, isIntegerMode, agg, scheme, threshold, direction, condA, condB, tests, 'two', loopKind),
+          params: { loopKind, outputMode, LIMIT, NMAX, agg, isIntegerMode, scheme, threshold, direction, condA, condB },
+        };
       }
     }
   }
@@ -5820,9 +5921,785 @@ export function generateL3(rng: ReturnType<typeof makeRng>): Task16Data {
 
   const fbNMAX = rng.pick([30, 50, 100, 300, 1000]);
 
-  return buildTask16L3Data(
-    fbLimit, fbNMAX, fbIsInteger, fbAgg, fbScheme, fbThreshold, fbDirection, null, fbCondB, tests, 'two', 'for'
-  );
+  return {
+    data: buildTask16L3Data(fbLimit, fbNMAX, fbIsInteger, fbAgg, fbScheme, fbThreshold, fbDirection, null, fbCondB, tests, 'two', 'for'),
+    params: { loopKind: 'for', outputMode: 'two', LIMIT: fbLimit, NMAX: fbNMAX, agg: fbAgg, isIntegerMode: fbIsInteger, scheme: fbScheme, threshold: fbThreshold, direction: fbDirection, condA: null, condB: fbCondB },
+  };
+}
+
+function makeL3EndsDigitCondition(d: number, negated: boolean = false, isIntegerMode: boolean = true): Condition {
+  const base = makeEndsDigitCondition(d, negated);
+  if (!isIntegerMode) return base;
+  const signNote = ' (знак числа при определении последней цифры не учитывается)';
+  return {
+    ...base,
+    textPlural: `${base.textPlural}${signNote}`,
+    textSingular: `${base.textSingular}${signNote}`,
+    textGenitivePlural: base.textGenitivePlural
+      ? base.textGenitivePlural.replace(/,$/, `${signNote},`)
+      : undefined,
+    py: negated ? `abs(x) % 10 != ${d}` : `abs(x) % 10 == ${d}`,
+    pas: negated ? `abs(x) mod 10 <> ${d}` : `abs(x) mod 10 = ${d}`,
+    cpp: negated ? `abs(x) % 10 != ${d}` : `abs(x) % 10 == ${d}`,
+  };
+}
+
+function makeL3CompoundCondition(
+  rng: ReturnType<typeof makeRng>,
+  LIMIT: number,
+  isIntegerMode: boolean,
+  agg?: 'avg' | 'sum' | 'count' | 'max' | 'min',
+  forcedConnective?: 'and' | 'or'
+): Condition | null {
+  type CompFam = 'parity' | 'divisibility' | 'compare' | 'ends_digit';
+  const COMP_FAMS: CompFam[] = ['parity', 'divisibility', 'compare', 'ends_digit'];
+
+  const connective = forcedConnective ?? rng.pick(['and', 'or'] as const);
+  const pRoll = rng.next();
+  const pairKind: 'diff_families' | 'div_div' | 'compare_range' =
+    pRoll < 0.70 ? 'diff_families' : pRoll < 0.85 ? 'div_div' : 'compare_range';
+
+  const roundStep = LIMIT <= 1000 ? 10 : LIMIT <= 5000 ? 100 : 1000;
+  const roundThresh = (raw: number): number => Math.round(raw / roundStep) * roundStep;
+
+  const pickCompare = (forceDir?: 'gt' | 'lt' | 'gte' | 'lte'): Condition => {
+    const allowed: ('gt' | 'lt' | 'gte' | 'lte')[] = forceDir
+      ? [forceDir]
+      : (connective === 'and' && agg === 'max')
+        ? ['lte', 'lt']
+        : (connective === 'and' && agg === 'min')
+          ? ['gte', 'gt']
+          : ['gt', 'lt', 'gte', 'lte'];
+    const sub = rng.pick(allowed);
+    const halfLim = Math.floor(LIMIT * 0.5);
+    let X: number;
+    if (isIntegerMode) {
+      const minAbs = Math.max(roundStep, Math.floor(LIMIT * 0.1));
+      const raw = rng.int(-halfLim, halfLim);
+      X = roundThresh(raw);
+      if (X === 0) X = rng.pick([-minAbs, minAbs]);
+      X = Math.max(-halfLim, Math.min(halfLim, X));
+    } else {
+      const minX = Math.max(10, Math.floor(LIMIT * 0.1));
+      const raw = rng.int(minX, halfLim);
+      X = Math.max(minX, Math.min(halfLim, roundThresh(raw)));
+    }
+    return makeCompareCondition(sub, X);
+  };
+
+  let c1: Condition | null = null;
+  let c2: Condition | null = null;
+
+  if (pairKind === 'div_div') {
+    const DIV_POOL = [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
+    const k1 = rng.pick(DIV_POOL);
+    const validK2 = DIV_POOL.filter((k2) => {
+      if (k2 === k1) return false;
+      if (connective === 'or') return gcdInt(k1, k2) === 1;
+      return k1 % k2 !== 0 && k2 % k1 !== 0 && lcmInt(k1, k2) <= Math.floor(LIMIT / 4);
+    });
+    if (validK2.length === 0) return null;
+    const k2 = rng.pick(validK2);
+    const useNeg = rng.next() < 0.28;
+    const negSide = useNeg ? rng.pick([1, 2]) : 0;
+    c1 = makeDivisibilityCondition(k1, negSide === 1);
+    c2 = makeDivisibilityCondition(k2, negSide === 2);
+  } else if (pairKind === 'compare_range') {
+    const lowMin = isIntegerMode ? -Math.floor(LIMIT * 0.65) : Math.max(roundStep, Math.floor(LIMIT * 0.1));
+    const lowMax = isIntegerMode ? Math.floor(LIMIT * 0.15) : Math.floor(LIMIT * 0.4);
+    const highMax = isIntegerMode ? Math.floor(LIMIT * 0.65) : Math.floor(LIMIT * 0.8);
+    let A = roundThresh(rng.int(lowMin, lowMax));
+    if (isIntegerMode && A === 0) A = -roundStep;
+    const minB = A + 2 * roundStep;
+    if (minB > highMax) return null;
+    let B = roundThresh(rng.int(minB, highMax));
+    if (isIntegerMode && B === 0) B = roundStep;
+    if (B - A < 2 * roundStep) return null;
+    if (connective === 'or') {
+      c1 = makeCompareCondition('lt', A);
+      c2 = makeCompareCondition('gt', B);
+    } else {
+      c1 = makeCompareCondition('gt', A);
+      c2 = makeCompareCondition('lt', B);
+    }
+  } else {
+    const f1 = rng.pick(COMP_FAMS);
+    const validF2 = COMP_FAMS.filter((f) => {
+      if (f === f1) return false;
+      // ends_digit determines parity, so parity + ends_digit always degenerates
+      if ((f1 === 'parity' && f === 'ends_digit') || (f1 === 'ends_digit' && f === 'parity')) return false;
+      return true;
+    });
+    const f2 = rng.pick(validF2);
+
+    const eligibleNegIndices: number[] = [];
+    if (f1 === 'divisibility' || f1 === 'ends_digit') eligibleNegIndices.push(0);
+    if (f2 === 'divisibility' || f2 === 'ends_digit') eligibleNegIndices.push(1);
+    const useNeg = eligibleNegIndices.length > 0 && rng.next() < 0.28;
+    const negIdx = useNeg ? rng.pick(eligibleNegIndices) : -1;
+
+    const buildPart = (fam: CompFam, otherFam: CompFam, isNeg: boolean): Condition => {
+      if (fam === 'parity') {
+        return makeConditionForFamily('parity', rng, LIMIT, isIntegerMode, agg);
+      }
+      if (fam === 'divisibility') {
+        const pool = otherFam === 'parity'
+          ? [3, 5, 7, 9, 11]
+          : otherFam === 'ends_digit'
+            ? [3, 7, 9, 11]
+            : [3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
+        return makeDivisibilityCondition(rng.pick(pool), isNeg);
+      }
+      if (fam === 'ends_digit') {
+        return makeL3EndsDigitCondition(rng.int(0, 9), isNeg, isIntegerMode);
+      }
+      return pickCompare();
+    };
+
+    c1 = buildPart(f1, f2, negIdx === 0);
+    c2 = buildPart(f2, f1, negIdx === 1);
+  }
+
+  if (!c1 || !c2) return null;
+
+  const connWord = connective === 'or' ? 'или' : 'и';
+
+  return {
+    family: c1.family,
+    textPlural: `${c1.textPlural} ${connWord} ${c2.textPlural}`,
+    textSingular: `${c1.textSingular} ${connWord} ${c2.textSingular}`,
+    test: connective === 'or'
+      ? (x: number) => c1!.test(x) || c2!.test(x)
+      : (x: number) => c1!.test(x) && c2!.test(x),
+    py: connective === 'or'
+      ? `(${c1.py} or ${c2.py})`
+      : `${c1.py} and ${c2.py}`,
+    pas: connective === 'or'
+      ? `(${c1.pas}) or (${c2.pas})`
+      : `(${c1.pas}) and (${c2.pas})`,
+    cpp: connective === 'or'
+      ? `((${c1.cpp}) || (${c2.cpp}))`
+      : `${c1.cpp} && ${c2.cpp}`,
+    compoundInfo: {
+      connective,
+      pairKind,
+      cond1: c1,
+      cond2: c2,
+    },
+  };
+}
+
+function tryBuildCompoundL3(rng: ReturnType<typeof makeRng>, params: L3BaseParams): Task16Data | null {
+  const { loopKind, outputMode, LIMIT, NMAX, agg, isIntegerMode, scheme, threshold, direction } = params;
+  const minVal = isIntegerMode ? -LIMIT : 1;
+  const candidates: number[] = [];
+  for (let x = minVal; x <= LIMIT; x++) {
+    if (x !== 0) candidates.push(x);
+  }
+
+  const targetConnective = rng.pick(['and', 'or'] as const);
+  for (let attempt = 0; attempt < 90; attempt++) {
+    const compCond = makeL3CompoundCondition(
+      rng,
+      LIMIT,
+      isIntegerMode,
+      outputMode === 'two' && scheme === 'A' ? undefined : agg,
+      attempt < 75 ? targetConnective : undefined
+    );
+    if (!compCond?.compoundInfo) continue;
+
+    const { connective, cond1: c1, cond2: c2 } = compCond.compoundInfo;
+    const poolBoth: number[] = [];
+    const poolAOnly: number[] = [];
+    const poolBOnly: number[] = [];
+    const poolNeither: number[] = [];
+    for (let i = 0; i < candidates.length; i++) {
+      const x = candidates[i];
+      const t1 = c1.test(x);
+      const t2 = c2.test(x);
+      if (t1 && t2) poolBoth.push(x);
+      else if (t1 && !t2) poolAOnly.push(x);
+      else if (!t1 && t2) poolBOnly.push(x);
+      else poolNeither.push(x);
+    }
+
+    const compMatching = connective === 'or' ? [...poolBoth, ...poolAOnly, ...poolBOnly] : poolBoth;
+    const compNonMatching = connective === 'or' ? poolNeither : [...poolAOnly, ...poolBOnly, ...poolNeither];
+
+    if (poolAOnly.length < 4 || poolBOnly.length < 4 || compMatching.length < 8 || compNonMatching.length < 8) continue;
+    if (connective === 'or' && poolNeither.length < 6) continue;
+    if (isIntegerMode && (!compMatching.some((x) => x < 0) || !compNonMatching.some((x) => x < 0))) continue;
+
+    const hasEndsDigitComp = (c1.diagFamily ?? c1.family) === 'ends_digit' || (c2.diagFamily ?? c2.family) === 'ends_digit';
+    const checkVennAndSignificance = (allNumsSuites: number[][], lineAgg: 'count' | 'max' | 'min' | 'sum'): boolean => {
+      const flat = allNumsSuites.flat();
+      if (!flat.some((x) => c1.test(x) && !c2.test(x))) return false;
+      if (!flat.some((x) => !c1.test(x) && c2.test(x))) return false;
+      if (poolBoth.length > 0 && !flat.some((x) => c1.test(x) && c2.test(x))) return false;
+      if (poolNeither.length > 0 && !flat.some((x) => !c1.test(x) && !c2.test(x))) return false;
+      if (isIntegerMode && !flat.some((x) => x < 0)) return false;
+      if (isIntegerMode && hasEndsDigitComp) {
+        if (!flat.some((x) => x < 0 && compCond.test(x)) && !flat.some((x) => x < 0 && !compCond.test(x))) {
+          return false;
+        }
+      }
+
+      const evalPred = (nums: number[], pred: (x: number) => boolean): string => {
+        const sub = nums.filter(pred);
+        if (lineAgg === 'count') return String(sub.length);
+        if (lineAgg === 'sum') return String(sub.reduce((a, b) => a + b, 0));
+        if (sub.length === 0) return 'EMPTY';
+        return lineAgg === 'max' ? String(Math.max(...sub)) : String(Math.min(...sub));
+      };
+
+      const ansComp = allNumsSuites.map((tc) => evalPred(tc, compCond.test));
+      const ansC1 = allNumsSuites.map((tc) => evalPred(tc, c1.test));
+      const ansC2 = allNumsSuites.map((tc) => evalPred(tc, c2.test));
+      if (ansC1.every((v, i) => v === ansComp[i])) return false;
+      if (ansC2.every((v, i) => v === ansComp[i])) return false;
+      if (connective === 'or') {
+        const ansAnd = allNumsSuites.map((tc) => evalPred(tc, (x) => c1.test(x) && c2.test(x)));
+        if (ansAnd.every((v, i) => v === ansComp[i])) return false;
+      }
+      return true;
+    };
+
+    const mutatesOrNoParens = (nums: number[], expectedVal: number, isMax: boolean): boolean => {
+      let res = isMax ? (isIntegerMode ? -LIMIT - 1 : 0) : LIMIT + 1;
+      for (const x of nums) {
+        if (c1.test(x) || (c2.test(x) && (isMax ? x > res : x < res))) {
+          res = x;
+        }
+      }
+      return res !== expectedVal;
+    };
+
+    const pickDiverseMatching = (poolSubset?: number[]): number => {
+      const base = poolSubset && poolSubset.length > 0 ? poolSubset : compMatching;
+      if (connective === 'or') {
+        const bucket = rng.pick([poolAOnly, poolBOnly, poolBoth.length > 0 ? poolBoth : poolAOnly]);
+        const filtered = base === compMatching ? bucket : bucket.filter((x) => base.includes(x));
+        if (filtered.length > 0) return rng.pick(filtered);
+      }
+      return rng.pick(base);
+    };
+
+    const pickDiverseNonMatching = (): number => {
+      if (connective === 'and') {
+        const nonEmpty = [poolAOnly, poolBOnly, ...(poolNeither.length > 0 ? [poolNeither] : [])];
+        return rng.pick(rng.pick(nonEmpty));
+      }
+      return rng.pick(poolNeither);
+    };
+
+    if (outputMode === 'pair') {
+      const sortedPoolM = [...compMatching].sort((a, b) => (agg === 'max' ? a - b : b - a));
+      const otherRoles = rng.shuffle(['dupMax', 'laterSuitable', 'firstPos', 'lastPos'] as const);
+      const roles: ('unsuitablePrefix' | 'dupMax' | 'laterSuitable' | 'firstPos' | 'lastPos')[] = ['unsuitablePrefix', ...otherRoles];
+
+      const shortIdx = rng.pick([0, 1, 2, 3, 4]);
+      const longIdx = rng.pick([0, 1, 2, 3, 4].filter((i) => i !== shortIdx));
+      const testNs = [0, 1, 2, 3, 4].map((t) => (t === shortIdx ? rng.int(3, 5) : t === longIdx ? rng.int(20, 30) : rng.int(6, 12)));
+
+      const tests: { input: string; expected: string; nums: number[] }[] = [];
+      let validSuite = true;
+
+      for (let t = 0; t < 5; t++) {
+        const N = testNs[t];
+        const role = roles[t];
+        let testBuilt = false;
+
+        for (let testAttempt = 0; testAttempt < 25; testAttempt++) {
+          const halfStart = Math.floor(sortedPoolM.length / 2);
+          const optVal = sortedPoolM[rng.int(halfStart, sortedPoolM.length - 1)];
+          const poolMSub = compMatching.filter((x) => (agg === 'max' ? x < optVal : x > optVal));
+          if (poolMSub.length < 1) continue;
+
+          const nums: number[] = new Array(N);
+          if (role === 'firstPos') {
+            nums[0] = optVal;
+            const numOther = Math.min(rng.int(1, 3), N - 1);
+            const rest: number[] = [];
+            for (let i = 0; i < numOther; i++) rest.push(pickDiverseMatching(poolMSub));
+            for (let i = 0; i < N - 1 - numOther; i++) rest.push(pickDiverseNonMatching());
+            const sh = rng.shuffle(rest);
+            for (let i = 0; i < N - 1; i++) nums[i + 1] = sh[i];
+          } else if (role === 'lastPos') {
+            nums[N - 1] = optVal;
+            const numOther = Math.min(rng.int(1, 3), N - 1);
+            const rest: number[] = [];
+            for (let i = 0; i < numOther; i++) rest.push(pickDiverseMatching(poolMSub));
+            for (let i = 0; i < N - 1 - numOther; i++) rest.push(pickDiverseNonMatching());
+            const sh = rng.shuffle(rest);
+            for (let i = 0; i < N - 1; i++) nums[i] = sh[i];
+          } else if (role === 'unsuitablePrefix') {
+            const pOpt = N <= 3 ? 2 : rng.int(2, N - 1);
+            nums[pOpt] = optVal;
+            for (let i = 0; i < pOpt; i++) nums[i] = pickDiverseNonMatching();
+            const numOther = Math.min(rng.int(1, 3), N - 1 - pOpt);
+            const rest: number[] = [];
+            for (let i = 0; i < numOther; i++) rest.push(pickDiverseMatching(poolMSub));
+            for (let i = 0; i < N - 1 - pOpt - numOther; i++) rest.push(pickDiverseNonMatching());
+            const sh = rng.shuffle(rest);
+            for (let i = pOpt + 1; i < N; i++) nums[i] = sh[i - (pOpt + 1)];
+          } else if (role === 'laterSuitable') {
+            const pOpt = rng.int(0, N - 2);
+            nums[pOpt] = optVal;
+            const pSub = rng.int(pOpt + 1, N - 1);
+            nums[pSub] = pickDiverseMatching(poolMSub);
+            for (let i = 0; i < N; i++) {
+              if (i !== pOpt && i !== pSub) {
+                nums[i] = rng.pick([true, false]) ? pickDiverseMatching(poolMSub) : pickDiverseNonMatching();
+              }
+            }
+            if (connective === 'or') {
+              const worseA = poolAOnly.filter((x) => (agg === 'max' ? x < optVal : x > optVal));
+              if (worseA.length > 0) nums[N - 1] = rng.pick(worseA);
+            }
+          } else {
+            const p1 = rng.int(0, Math.max(0, N - 3));
+            const p2 = p1 + rng.int(2, Math.max(2, N - 1 - p1));
+            nums[p1] = optVal;
+            nums[p2] = optVal;
+            for (let i = 0; i < N; i++) {
+              if (i !== p1 && i !== p2) {
+                nums[i] = rng.pick([true, false]) ? pickDiverseMatching(poolMSub) : pickDiverseNonMatching();
+              }
+            }
+          }
+
+          let bestVal = 0;
+          let bestIdx = 0;
+          let found = false;
+          for (let i = 0; i < N; i++) {
+            const x = nums[i];
+            if (compCond.test(x)) {
+              if (!found || (agg === 'max' ? x > bestVal : x < bestVal)) {
+                bestVal = x;
+                bestIdx = i + 1;
+                found = true;
+              }
+            }
+          }
+          if (!found) continue;
+          if (role === 'firstPos' && bestIdx !== 1) continue;
+          if (role === 'lastPos' && bestIdx !== N) continue;
+          if (role === 'unsuitablePrefix') {
+            if (bestIdx < 3) continue;
+            let unsuit = 0;
+            for (let i = 0; i < bestIdx - 1; i++) if (!compCond.test(nums[i])) unsuit++;
+            if (unsuit < 2) continue;
+          }
+          if (role === 'laterSuitable') {
+            let hasLater = false;
+            for (let i = bestIdx; i < N; i++) if (compCond.test(nums[i])) { hasLater = true; break; }
+            if (!hasLater) continue;
+          }
+          if (role === 'dupMax') {
+            const idxBest: number[] = [];
+            for (let i = 0; i < N; i++) if (nums[i] === bestVal) idxBest.push(i + 1);
+            if (idxBest.length < 2 || idxBest[1] < idxBest[0] + 2) continue;
+          }
+
+          tests.push({
+            input: loopKind === 'while' ? `${nums.join('\n')}\n0` : `${N}\n${nums.join('\n')}`,
+            expected: `${bestVal}\n${bestIdx}`,
+            nums,
+          });
+          testBuilt = true;
+          break;
+        }
+        if (!testBuilt) { validSuite = false; break; }
+      }
+
+      if (!validSuite || tests.length < 5) continue;
+      if (!checkVennAndSignificance(tests.map((t) => t.nums), agg as 'max' | 'min')) continue;
+      if (connective === 'or') {
+        const catches = tests.some((t) => mutatesOrNoParens(t.nums, Number(t.expected.split('\n')[0]), agg === 'max'));
+        if (!catches) continue;
+      }
+
+      return buildTask16L3Data(LIMIT, NMAX, isIntegerMode, agg, 'B', 1, 'gte', compCond, null, tests, 'pair', loopKind);
+    } else if (outputMode === 'one') {
+      let poolSpecial: number[] = [];
+      if (isIntegerMode) {
+        poolSpecial = agg === 'max' ? compMatching.filter((x) => x < 0) : compMatching.filter((x) => x > 0);
+        if (poolSpecial.length < 2) continue;
+      }
+
+      const noIdx = rng.pick([1, 2, 3, 4]);
+      const oneIdx = rng.pick([1, 2, 3, 4].filter((i) => i !== noIdx));
+      const specialIdx = rng.pick([0, 1, 2, 3, 4].filter((i) => i !== noIdx && i !== oneIdx));
+
+      const testNs: number[] = [];
+      const targetACnts: number[] = [];
+      for (let t = 0; t < 5; t++) {
+        if (t === noIdx) {
+          testNs.push(rng.int(3, 5));
+          targetACnts.push(0);
+        } else if (t === oneIdx) {
+          testNs.push(t === 4 ? rng.int(20, 30) : rng.int(5, 10));
+          targetACnts.push(1);
+        } else if (t === specialIdx) {
+          testNs.push(t === 4 ? rng.int(20, 30) : rng.int(6, 12));
+          targetACnts.push(rng.int(2, 4));
+        } else if (t === 4) {
+          testNs.push(rng.int(20, 30));
+          targetACnts.push(rng.int(2, 5));
+        } else {
+          testNs.push(rng.int(6, 12));
+          targetACnts.push(rng.int(2, 4));
+        }
+      }
+
+      const tests: { input: string; expected: string; nums: number[]; cntA: number; allASpecial: boolean }[] = [];
+      let validSuite = true;
+
+      for (let t = 0; t < 5; t++) {
+        const N = testNs[t];
+        const targetA = targetACnts[t];
+        if (targetA > N) { validSuite = false; break; }
+        const targetNotA = N - targetA;
+
+        let testBuilt = false;
+        for (let testAttempt = 0; testAttempt < 30; testAttempt++) {
+          let nums: number[] = [];
+          if (isIntegerMode && t === specialIdx) {
+            for (let i = 0; i < targetA; i++) nums.push(rng.pick(poolSpecial));
+          } else {
+            for (let i = 0; i < targetA; i++) nums.push(pickDiverseMatching());
+          }
+          for (let i = 0; i < targetNotA; i++) nums.push(pickDiverseNonMatching());
+          nums = rng.shuffle(nums);
+
+          const aNums = nums.filter((x) => compCond.test(x));
+          if (aNums.length !== targetA) continue;
+
+          if (connective === 'or' && targetA >= 2 && t !== specialIdx) {
+            const bestVal = agg === 'max' ? Math.max(...aNums) : Math.min(...aNums);
+            const worseA = poolAOnly.filter((x) => (agg === 'max' ? x < bestVal : x > bestVal));
+            if (worseA.length > 0) {
+              const lastIdx = nums.length - 1;
+              if (compCond.test(nums[lastIdx]) && nums[lastIdx] !== bestVal) {
+                nums[lastIdx] = rng.pick(worseA);
+              } else {
+                const swapIdx = nums.findIndex((x) => compCond.test(x) && x !== bestVal);
+                if (swapIdx !== -1) {
+                  nums[swapIdx] = rng.pick(worseA);
+                  const [wEl] = nums.splice(swapIdx, 1);
+                  nums.push(wEl);
+                }
+              }
+            }
+          }
+
+          const aNumsFinal = nums.filter((x) => compCond.test(x));
+          if (aNumsFinal.length !== targetA) continue;
+
+          const globalExt = agg === 'max' ? Math.max(...nums) : Math.min(...nums);
+          const extOfA = targetA === 0 ? null : (agg === 'max' ? Math.max(...aNumsFinal) : Math.min(...aNumsFinal));
+          if (targetA >= 1 && extOfA === globalExt) continue;
+
+          const allASpecial = targetA > 0 && (agg === 'max' ? aNumsFinal.every((x) => x < 0) : aNumsFinal.every((x) => x > 0));
+          if (isIntegerMode && t === specialIdx && !allASpecial) continue;
+
+          tests.push({
+            input: loopKind === 'while' ? `${nums.join('\n')}\n0` : `${N}\n${nums.join('\n')}`,
+            expected: targetA === 0 ? 'NO' : String(extOfA),
+            nums,
+            cntA: targetA,
+            allASpecial,
+          });
+          testBuilt = true;
+          break;
+        }
+        if (!testBuilt) { validSuite = false; break; }
+      }
+
+      if (!validSuite || tests.length < 5) continue;
+      if (!tests.some((t) => t.cntA === 0) || !tests.some((t) => t.cntA === 1) || tests.filter((t) => t.cntA >= 2).length < 3) continue;
+      if (isIntegerMode && !tests.some((t) => t.cntA > 0 && t.allASpecial)) continue;
+      if (!checkVennAndSignificance(tests.map((t) => t.nums), agg as 'max' | 'min')) continue;
+      if (connective === 'or') {
+        const catches = tests.some((t) => t.cntA > 0 && mutatesOrNoParens(t.nums, Number(t.expected), agg === 'max'));
+        if (!catches) continue;
+      }
+
+      return buildTask16L3Data(LIMIT, NMAX, isIntegerMode, agg, 'B', 1, 'gte', compCond, null, tests, 'one', loopKind);
+    } else {
+      // outputMode === 'two' ('flag')
+      const targetCnts = [
+        threshold,
+        threshold === 1 ? rng.pick([3, 4]) : threshold - 1,
+        0,
+        threshold + 1,
+        rng.pick([threshold, threshold + 1, 0]),
+      ];
+      const maxTarget = Math.max(...targetCnts);
+      let assignedLong = false;
+      let assignedShort = false;
+      const testNs: number[] = [];
+      for (let t = 0; t < 5; t++) {
+        if (!assignedShort && targetCnts[t] === 0) {
+          testNs.push(rng.int(2, 4));
+          assignedShort = true;
+        } else if (!assignedLong && targetCnts[t] === maxTarget) {
+          testNs.push(rng.int(20, 30));
+          assignedLong = true;
+        } else {
+          testNs.push(rng.int(6, 12));
+        }
+      }
+
+      if (scheme === 'A') {
+        const tests: { input: string; expected: string; nums: number[]; cntB: number; trapDiff: boolean; bNumsCount: number }[] = [];
+        let validSuite = true;
+
+        for (let t = 0; t < 5; t++) {
+          const N = testNs[t];
+          const targetB = targetCnts[t];
+          if (targetB > N) { validSuite = false; break; }
+          const targetNotB = N - targetB;
+
+          let testBuilt = false;
+          for (let numAttempt = 0; numAttempt < 30; numAttempt++) {
+            let nums: number[] = [];
+            for (let i = 0; i < targetB; i++) nums.push(pickDiverseMatching());
+            for (let i = 0; i < targetNotB; i++) nums.push(pickDiverseNonMatching());
+            nums = rng.shuffle(nums);
+
+            const bNums = nums.filter((x) => compCond.test(x));
+            if (bNums.length !== targetB) continue;
+
+            const sum = nums.reduce((a, b) => a + b, 0);
+            if (agg === 'avg' && Math.abs(20 * sum) % (2 * N) === N) continue;
+
+            let line1 = '';
+            if (agg === 'avg') {
+              const avg10 = Math.floor((10 * sum + Math.floor(N / 2)) / N);
+              line1 = `${Math.floor(avg10 / 10)}.${Math.abs(avg10 % 10)}`;
+            } else if (agg === 'sum') {
+              line1 = String(sum);
+            } else if (agg === 'max') {
+              line1 = String(Math.max(...nums));
+            } else {
+              line1 = String(Math.min(...nums));
+            }
+
+            let trapDiff = false;
+            if (bNums.length === 0) {
+              trapDiff = true;
+            } else {
+              let trapLine1 = '';
+              if (agg === 'avg') {
+                const sumB = bNums.reduce((a, b) => a + b, 0);
+                const avg10B = Math.floor((10 * sumB + Math.floor(bNums.length / 2)) / bNums.length);
+                trapLine1 = `${Math.floor(avg10B / 10)}.${Math.abs(avg10B % 10)}`;
+              } else if (agg === 'sum') {
+                trapLine1 = String(bNums.reduce((a, b) => a + b, 0));
+              } else if (agg === 'max') {
+                trapLine1 = String(Math.max(...bNums));
+              } else {
+                trapLine1 = String(Math.min(...bNums));
+              }
+              trapDiff = line1 !== trapLine1;
+            }
+
+            if (bNums.length >= 1 && !trapDiff) continue;
+            const flag = direction === 'gte' ? bNums.length >= threshold : bNums.length <= threshold;
+            tests.push({
+              input: loopKind === 'while' ? `${nums.join('\n')}\n0` : `${N}\n${nums.join('\n')}`,
+              expected: `${line1}\n${flag ? 'YES' : 'NO'}`,
+              nums,
+              cntB: bNums.length,
+              trapDiff,
+              bNumsCount: bNums.length,
+            });
+            testBuilt = true;
+            break;
+          }
+          if (!testBuilt) { validSuite = false; break; }
+        }
+
+        if (!validSuite || tests.length < 5) continue;
+        if (!tests.some((t) => t.cntB === threshold) || !tests.some((t) => t.cntB === 0)) continue;
+        if (threshold > 1 && !tests.some((t) => t.cntB === threshold - 1)) continue;
+        if (!tests.some((t) => t.expected.endsWith('YES')) || !tests.some((t) => t.expected.endsWith('NO'))) continue;
+        if (!tests[0].trapDiff || tests.filter((t) => t.trapDiff).length < 3 || tests.filter((t) => t.bNumsCount >= 1 && t.trapDiff).length < 2) continue;
+        if (!checkVennAndSignificance(tests.map((t) => t.nums), 'count')) continue;
+
+        return buildTask16L3Data(LIMIT, NMAX, isIntegerMode, agg, 'A', threshold, direction, null, compCond, tests, 'two', loopKind);
+      } else {
+        // scheme === 'B': condA is compCond, condB is a single condition distinct from compCond parts
+        const usedFams = new Set<string>([c1.diagFamily ?? c1.family, c2.diagFamily ?? c2.family]);
+        const bFamChoices: CondFamily[] = isIntegerMode
+          ? (['parity', 'divisibility', 'compare'] as CondFamily[]).filter((f) => !usedFams.has(f))
+          : (['parity', 'divisibility', 'compare', 'ends_digit'] as CondFamily[]).filter((f) => !usedFams.has(f));
+        if (bFamChoices.length === 0) continue;
+        const bFam = rng.pick(bFamChoices);
+        const condB = bFam === 'ends_digit'
+          ? makeL3EndsDigitCondition(rng.int(0, 9), false, isIntegerMode)
+          : makeConditionForFamily(bFam, rng, LIMIT, isIntegerMode, undefined, '_b');
+
+        const vBoth: number[] = [];
+        const vAOnly: number[] = [];
+        const vBOnly: number[] = [];
+        const vNeither: number[] = [];
+        for (let i = 0; i < candidates.length; i++) {
+          const x = candidates[i];
+          const tA = compCond.test(x);
+          const tB = condB.test(x);
+          if (tA && tB) vBoth.push(x);
+          else if (tA && !tB) vAOnly.push(x);
+          else if (!tA && tB) vBOnly.push(x);
+          else vNeither.push(x);
+        }
+        if (vBoth.length < 3 || vAOnly.length < 3 || vBOnly.length < 3 || vNeither.length < 3) continue;
+
+        const pickFromABucket = (arr: number[]): number => {
+          if (connective === 'or') {
+            const c1Sub = arr.filter((x) => c1.test(x) && !c2.test(x));
+            const c2Sub = arr.filter((x) => !c1.test(x) && c2.test(x));
+            const bSub = arr.filter((x) => c1.test(x) && c2.test(x));
+            const nonEmpty = [c1Sub, c2Sub, bSub].filter((a) => a.length > 0);
+            if (nonEmpty.length > 0) return rng.pick(rng.pick(nonEmpty));
+          }
+          return rng.pick(arr);
+        };
+
+        const tests: { input: string; expected: string; nums: number[]; cntB: number; trapDiff: boolean; bNumsCount: number }[] = [];
+        let validSuite = true;
+
+        for (let t = 0; t < 5; t++) {
+          const N = testNs[t];
+          const targetB = targetCnts[t];
+          if (targetB > N) { validSuite = false; break; }
+          const targetNotB = N - targetB;
+
+          let testBuilt = false;
+          for (let numAttempt = 0; numAttempt < 25; numAttempt++) {
+            let kBoth = targetB > 0 ? rng.int(1, Math.min(targetB, vBoth.length)) : 0;
+            let kBOnly = targetB - kBoth;
+            if (kBOnly > vBOnly.length) {
+              kBOnly = vBOnly.length;
+              kBoth = targetB - kBOnly;
+            }
+            let kAOnly = targetNotB > 0 ? rng.int(0, Math.min(targetNotB, vAOnly.length)) : 0;
+            let kNeither = targetNotB - kAOnly;
+            if (kNeither > vNeither.length) {
+              kNeither = vNeither.length;
+              kAOnly = targetNotB - kNeither;
+            }
+            if (kBoth + kAOnly === 0) {
+              if (kAOnly < vAOnly.length && kNeither > 0) { kAOnly++; kNeither--; }
+              else if (kBoth < vBoth.length && kBOnly > 0) { kBoth++; kBOnly--; }
+              else continue;
+            }
+
+            let nums: number[] = [];
+            for (let i = 0; i < kBoth; i++) nums.push(pickFromABucket(vBoth));
+            for (let i = 0; i < kBOnly; i++) nums.push(rng.pick(vBOnly));
+            for (let i = 0; i < kAOnly; i++) nums.push(pickFromABucket(vAOnly));
+            for (let i = 0; i < kNeither; i++) nums.push(rng.pick(vNeither));
+            nums = rng.shuffle(nums);
+
+            const aNums = nums.filter((x) => compCond.test(x));
+            const bNums = nums.filter((x) => condB.test(x));
+            if (bNums.length !== targetB || ((agg === 'max' || agg === 'min') && aNums.length === 0)) continue;
+
+            if (connective === 'or' && (agg === 'max' || agg === 'min') && aNums.length >= 2) {
+              const bestVal = agg === 'max' ? Math.max(...aNums) : Math.min(...aNums);
+              const worseA = poolAOnly.filter((x) => (agg === 'max' ? x < bestVal : x > bestVal));
+              if (worseA.length > 0 && !mutatesOrNoParens(nums, bestVal, agg === 'max')) {
+                const candidatePool = worseA.filter((x) => condB.test(x));
+                const replIdx = nums.findIndex((x) => compCond.test(x) && x !== bestVal && (candidatePool.length > 0 ? condB.test(x) : !condB.test(x)));
+                const replPool = candidatePool.length > 0 ? candidatePool : worseA.filter((x) => !condB.test(x));
+                if (replIdx !== -1 && replPool.length > 0) {
+                  nums.splice(replIdx, 1);
+                  nums.push(rng.pick(replPool));
+                }
+              }
+            }
+
+            const aNumsF = nums.filter((x) => compCond.test(x));
+            const bNumsF = nums.filter((x) => condB.test(x));
+            if (bNumsF.length !== targetB || ((agg === 'max' || agg === 'min') && aNumsF.length === 0)) continue;
+
+            const line1 = agg === 'sum'
+              ? String(aNumsF.reduce((a, b) => a + b, 0))
+              : agg === 'count'
+                ? String(aNumsF.length)
+                : agg === 'max'
+                  ? String(Math.max(...aNumsF))
+                  : String(Math.min(...aNumsF));
+
+            let trapDiff = false;
+            if (bNumsF.length === 0) {
+              trapDiff = true;
+            } else {
+              const trapLine1 = agg === 'sum'
+                ? String(bNumsF.reduce((a, b) => a + b, 0))
+                : agg === 'count'
+                  ? String(bNumsF.length)
+                  : agg === 'max'
+                    ? String(Math.max(...bNumsF))
+                    : String(Math.min(...bNumsF));
+              trapDiff = line1 !== trapLine1;
+            }
+            if (bNumsF.length >= 1 && !trapDiff) continue;
+
+            const flag = direction === 'gte' ? bNumsF.length >= threshold : bNumsF.length <= threshold;
+            tests.push({
+              input: loopKind === 'while' ? `${nums.join('\n')}\n0` : `${N}\n${nums.join('\n')}`,
+              expected: `${line1}\n${flag ? 'YES' : 'NO'}`,
+              nums,
+              cntB: bNumsF.length,
+              trapDiff,
+              bNumsCount: bNumsF.length,
+            });
+            testBuilt = true;
+            break;
+          }
+          if (!testBuilt) { validSuite = false; break; }
+        }
+
+        if (!validSuite || tests.length < 5) continue;
+        if (!tests.some((t) => t.cntB === threshold) || !tests.some((t) => t.cntB === 0)) continue;
+        if (threshold > 1 && !tests.some((t) => t.cntB === threshold - 1)) continue;
+        if (!tests.some((t) => t.expected.endsWith('YES')) || !tests.some((t) => t.expected.endsWith('NO'))) continue;
+        if (!tests[0].trapDiff || tests.filter((t) => t.trapDiff).length < 3 || tests.filter((t) => t.bNumsCount >= 1 && t.trapDiff).length < 2) continue;
+        if (!checkVennAndSignificance(tests.map((t) => t.nums), agg as 'sum' | 'count' | 'max' | 'min')) continue;
+        if (connective === 'or' && (agg === 'max' || agg === 'min')) {
+          const catches = tests.some((t) => mutatesOrNoParens(t.nums, Number(t.expected.split('\n')[0]), agg === 'max'));
+          if (!catches) continue;
+        }
+
+        return buildTask16L3Data(LIMIT, NMAX, isIntegerMode, agg, 'B', threshold, direction, compCond, condB, tests, 'two', loopKind);
+      }
+    }
+  }
+
+  return null;
+}
+
+export function generateL3(rng: ReturnType<typeof makeRng>): Task16Data {
+  const L3_COMPOUND_PROB = 0.89;
+  const base = generateBaseL3WithMeta(rng);
+  const { condA, condB } = base.params;
+
+  const isSpecial =
+    Boolean(condA && HEAVY_FAMILIES.includes(condA.family)) ||
+    Boolean(condB && HEAVY_FAMILIES.includes(condB.family));
+  if (isSpecial) {
+    return base.data;
+  }
+
+  if (rng.next() >= L3_COMPOUND_PROB) {
+    return base.data;
+  }
+
+  const compoundData = tryBuildCompoundL3(rng, base.params);
+  return compoundData ?? base.data;
 }
 
 export const task16: TaskModule = {

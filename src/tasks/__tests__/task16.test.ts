@@ -476,3 +476,108 @@ describe('Task 16 Level 2 generator & solver invariants', () => {
     }
   });
 });
+
+describe('Task 16 Level 3 compound condition structural invariants', () => {
+  const L3_COUNT = 300;
+  const generatedL3: Task16Data[] = [];
+  for (let i = 1; i <= L3_COUNT; i++) {
+    const rng = makeRng(hashSeed(`task16-l3-vitest-${i}`));
+    generatedL3.push(task16.generate(3, rng) as Task16Data);
+  }
+
+  it('generates and/or compound L3 tasks with OR parentheses and abs() for integer ends_digit across 300 seeds', () => {
+    let andCount = 0;
+    let orCount = 0;
+    let singleCount = 0;
+    let compoundIntEndsDigitCount = 0;
+
+    for (const d of generatedL3) {
+      const conn = d.meta?.connective;
+
+      if (conn === 'and') {
+        andCount++;
+      } else if (conn === 'or') {
+        orCount++;
+        expect(d.solutionCode.python).toMatch(/if \([^\n]*\bor\b[^\n]*\)(?::| and )/);
+        expect(d.solutionCode.pascal).toContain(') or (');
+        expect(d.solutionCode.cpp).toContain(') || (');
+      } else {
+        singleCount++;
+      }
+
+      if ((conn === 'and' || conn === 'or') && d.meta?.condFamilies?.includes('ends_digit') && d.meta?.isIntegerMode) {
+        compoundIntEndsDigitCount++;
+        expect(d.solutionCode.python).toContain('abs(x)');
+        expect(d.solutionCode.pascal).toContain('abs(x)');
+        expect(d.solutionCode.cpp).toContain('abs(x)');
+        expect(d.solutionCode.cpp).toContain('#include <cstdlib>');
+      }
+    }
+
+    expect(andCount).toBeGreaterThan(0);
+    expect(orCount).toBeGreaterThan(0);
+    expect(compoundIntEndsDigitCount).toBeGreaterThan(0);
+    expect(singleCount / L3_COUNT).toBeLessThanOrEqual(0.25);
+    expect((andCount + orCount) / L3_COUNT).toBeGreaterThanOrEqual(0.70);
+  });
+
+  it('enforces flag+while step numbering, natural no-abs, flag hints without x>mx/x<mn, and ends_digit sign note across 300 L3 seeds', () => {
+    const signNote = '(знак числа при определении последней цифры не учитывается)';
+    let flagWhileChecked = 0;
+    let naturalCompChecked = 0;
+    let flagChecked = 0;
+    let signNoteChecked = 0;
+
+    for (const d of generatedL3) {
+      const m = d.meta!;
+      const conn = m.connective ?? 'single';
+      const isCompound = conn === 'and' || conn === 'or';
+      const isInt = Boolean(m.isIntegerMode);
+      const hasEndsDigit = Boolean(m.condFamilies?.includes('ends_digit'));
+
+      if (m.outputShape === 'flag' && d.kind === 'while') {
+        flagWhileChecked++;
+        const algoBlock = d.explanation.split('\n\n')[0];
+        const stepNums = algoBlock
+          .split('\n')
+          .map((line) => line.match(/^(\d+)\.\s/)?.[1])
+          .filter((n): n is string => Boolean(n))
+          .map(Number);
+        expect(stepNums).toEqual(stepNums.map((_, idx) => idx + 1));
+        expect(stepNums.length).toBeGreaterThanOrEqual(5);
+      }
+
+      if (!isInt && isCompound) {
+        naturalCompChecked++;
+        expect(d.solutionCode.python).not.toContain('abs(');
+        expect(d.solutionCode.pascal).not.toContain('abs(');
+        expect(d.solutionCode.cpp).not.toContain('abs(');
+        expect(d.solutionCode.cpp).not.toContain('#include <cstdlib>');
+      }
+
+      if (m.outputShape === 'flag') {
+        flagChecked++;
+        expect(d.hint).not.toMatch(/x\s*[><]\s*m[xn]/);
+        expect(d.solutionCode.cpp).not.toMatch(/if \(\(\([^)\n]+\) \|\| \([^)\n]+\)\)\)/);
+      }
+
+      if (isInt && hasEndsDigit) {
+        signNoteChecked++;
+        expect(d.statement).toContain(signNote);
+        expect(d.solutionCode.python).toContain('abs(x) % 10');
+        expect(d.solutionCode.pascal).toContain('abs(x) mod 10');
+        expect(d.solutionCode.cpp).toContain('abs(x) % 10');
+        expect(d.solutionCode.cpp).toContain('#include <cstdlib>');
+      } else {
+        expect(d.statement).not.toContain('знак числа');
+      }
+    }
+
+    expect(flagWhileChecked).toBeGreaterThan(0);
+    expect(naturalCompChecked).toBeGreaterThan(0);
+    expect(flagChecked).toBeGreaterThan(0);
+    expect(signNoteChecked).toBeGreaterThan(0);
+  });
+});
+
+
