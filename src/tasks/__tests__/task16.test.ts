@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { spawnSync } from 'node:child_process';
 import { describe, it, expect } from 'vitest';
-import { task16, Task16Data, pickTrialRunCase } from '../task16';
+import { task16, Task16Data, pickTrialRunCase, L3_RADIX_BASES } from '../task16';
 import { hashSeed, makeRng } from '../../utils/rng';
 
 function hasPython3(): boolean {
@@ -1159,6 +1159,182 @@ describe('Task 16 Level 3 compound condition structural invariants', () => {
     }
 
     expect(nonEquivChecked).toBeGreaterThan(0);
+  }, 5000);
+
+  it('validates L3 radix bases, digits 0..min(p-1,9), and test outputs with a pure TS base-p model', () => {
+    const toDigitsBase = (x: number, base: number): number[] => {
+      let n = Math.abs(x);
+      if (n === 0) return [0];
+      const digits: number[] = [];
+      while (n > 0) {
+        digits.push(n % base);
+        n = Math.floor(n / base);
+      }
+      return digits;
+    };
+
+    const parseLightClause = (text: string): ((x: number) => boolean) => {
+      const s = text.trim();
+      if (/\bчётн(?:о|ы|ых)\b/.test(s) && !/\bнечётн/.test(s)) return (x) => x % 2 === 0;
+      if (/\bнечётн(?:о|ы|ых)\b/.test(s)) return (x) => x % 2 !== 0;
+      if (/двузначн/.test(s)) return (x) => x >= 10 && x <= 99;
+      if (/трёхзначн/.test(s)) return (x) => x >= 100 && x <= 999;
+
+      let m = s.match(/дел(?:ится|ятся|ящихся) на (\d+), но не дел(?:ится|ятся|ящихся) на (\d+)/);
+      if (m) {
+        const a = Number(m[1]);
+        const b = Number(m[2]);
+        return (x) => x % a === 0 && x % b !== 0;
+      }
+      m = s.match(/кратн(?:о|ы|ых) (\d+)/);
+      if (m) {
+        const k = Number(m[1]);
+        return (x) => x % k === 0;
+      }
+      m = s.match(/оканчива(?:ется|ются|ющихся) на цифру (\d)/);
+      if (m) {
+        const d = Number(m[1]);
+        return (x) => Math.abs(x) % 10 === d;
+      }
+      m = s.match(/строго больш(?:е|им|их) (−?\d+)/);
+      if (m) {
+        const v = Number(m[1].replace('−', '-'));
+        return (x) => x > v;
+      }
+      m = s.match(/строго меньш(?:е|им|их) (−?\d+)/);
+      if (m) {
+        const v = Number(m[1].replace('−', '-'));
+        return (x) => x < v;
+      }
+      m = s.match(/не меньш(?:е|им|их) (−?\d+)/);
+      if (m) {
+        const v = Number(m[1].replace('−', '-'));
+        return (x) => x >= v;
+      }
+      m = s.match(/не превыша(?:ет|ют|ющим|ющих) (−?\d+)/);
+      if (m) {
+        const v = Number(m[1].replace('−', '-'));
+        return (x) => x <= v;
+      }
+      throw new Error(`Unsupported companion clause: "${s}"`);
+    };
+
+    const parseRadixClause = (text: string): ((x: number) => boolean) | null => {
+      const sumMatch = text.match(/сумм[ау]? цифр(?: которых)? (?:в (двоичной|восьмеричной|шестнадцатеричной) системе счисления|в системе счисления с основанием (\d+)),? кратн(?:ую|а) (\d+)/);
+      if (sumMatch) {
+        expect(sumMatch[1]).toBeUndefined();
+        const p = Number(sumMatch[2]);
+        const k = Number(sumMatch[3]);
+        expect(L3_RADIX_BASES).toContain(p);
+        return (x) => {
+          const digitSum = toDigitsBase(x, p).reduce((acc, digit) => acc + digit, 0);
+          return digitSum % k === 0;
+        };
+      }
+      const hasMatchA = text.match(/(?:содержит|содержат) цифру ([0-9A-F]) в записи по основанию (\d+)/);
+      const hasMatchB = hasMatchA ? null : text.match(/в записи которых по основанию (\d+) есть цифра ([0-9A-F])/);
+      if (hasMatchA || hasMatchB) {
+        const dStr = hasMatchA ? hasMatchA[1] : hasMatchB![2];
+        const p = Number(hasMatchA ? hasMatchA[2] : hasMatchB![1]);
+        expect(dStr).toMatch(/^[0-9]$/);
+        const digit = Number(dStr);
+        expect(L3_RADIX_BASES).toContain(p);
+        expect(digit).toBeGreaterThanOrEqual(0);
+        expect(digit).toBeLessThan(p);
+        expect(digit).toBeLessThanOrEqual(9);
+        return (x) => toDigitsBase(x, p).includes(digit);
+      }
+      return null;
+    };
+
+    const L3_RADIX_SEEDS = [
+      'st5a-490', 'st4-3-899', 'st4-3-1205', 'st4-3-89', 'st4-3-949', 'st4-3-1408',
+      'st5a-30', 'st4-3-992', 'st4-3-1006', 'st4-3-278', 'st4-3-53', 'st4-3-710',
+      'st4-3-411', 'st4-3-65', 'st4-3-631', 'st4-3-76', 'st5a-5', 'st5a-31',
+      'st4-3-1046', 'st4-3-10', 'st5a-513', 'st4-3-398', 'st4-3-727', 'st4-3-711',
+      'st4-3-1098', 'st4-3-368', 'st5a-1238', 'st4-3-660', 'st4-3-908', 'st4-3-1415',
+      'st4-3-613', 'st4-3-143', 'st4-3-599', 'st4-3-1229', 'st4-3-1320', 'st5a-259',
+    ];
+    const radixTasks: Task16Data[] = L3_RADIX_SEEDS.map((seed) => {
+      const d = task16.generate(3, makeRng(hashSeed(seed))) as Task16Data;
+      const fams = d.meta?.families ?? [];
+      expect(fams.includes('radix_sum_div') || fams.includes('radix_has_digit')).toBe(true);
+      return d;
+    });
+    expect(radixTasks.length).toBeGreaterThanOrEqual(30);
+
+    for (const d of radixTasks) {
+      const m = d.meta!;
+      const shape = m.outputShape!;
+      const agg = (m.aggregation ?? d.aggregation) as 'avg' | 'sum' | 'count' | 'max' | 'min';
+      const limitMatch = d.statement.match(/не превышающих (\d+)/);
+      const limit = limitMatch ? Number(limitMatch[1]) : 10000;
+      expect(d.statement).not.toMatch(/двоичной|восьмеричной|шестнадцатеричной/);
+
+      const testNums = d.tests.map((tc) => parseTestNumbers(d.kind, tc.input));
+      if (shape === 'single') {
+        const pred = parseRadixClause(d.statement);
+        expect(pred).not.toBeNull();
+        const actual = testNums.map((nums) => {
+          const matched = nums.filter((x) => pred!(x));
+          if (matched.length === 0) return 'NO';
+          return String(agg === 'max' ? Math.max(...matched) : Math.min(...matched));
+        });
+        expect(actual).toEqual(d.tests.map((tc) => tc.expected));
+      } else {
+        expect(shape).toBe('flag');
+        const line1Match = d.statement.match(/— в первой строке: ([^;]+);/);
+        const line2Match = d.statement.match(/— во второй строке: «YES», если ([^,]+(?:,[^,]+)*?), иначе «NO»\./);
+        expect(line1Match).not.toBeNull();
+        expect(line2Match).not.toBeNull();
+        const line1Text = line1Match![1];
+        const line2Text = line2Match![1];
+
+        const radA = parseRadixClause(line1Text);
+        const radB = parseRadixClause(line2Text);
+        expect(radA !== null || radB !== null).toBe(true);
+
+        const isSchemeA = /всех элементов последовательности|максимальный элемент|минимальный элемент/.test(line1Text);
+        const predA = isSchemeA ? null : (radA ?? parseLightClause(line1Text));
+        const predB = radB ?? parseLightClause(line2Text);
+
+        let flagCheck: (cnt: number) => boolean;
+        if (/хотя бы одно число/.test(line2Text)) {
+          flagCheck = (cnt) => cnt >= 1;
+        } else {
+          const thrMatch = line2Text.match(/не (более|менее) (одного|двух|трёх)$/);
+          expect(thrMatch).not.toBeNull();
+          const thr = thrMatch![2] === 'одного' ? 1 : thrMatch![2] === 'двух' ? 2 : 3;
+          flagCheck = thrMatch![1] === 'более' ? (cnt) => cnt <= thr : (cnt) => cnt >= thr;
+        }
+
+        const actual = testNums.map((nums) => {
+          let line1 = '';
+          if (isSchemeA) {
+            if (agg === 'avg') {
+              const sum = nums.reduce((a, b) => a + b, 0);
+              const a10 = Math.floor((10 * sum + Math.floor(nums.length / 2)) / nums.length);
+              line1 = `${Math.floor(a10 / 10)}.${Math.abs(a10 % 10)}`;
+            } else if (agg === 'sum') {
+              line1 = String(nums.reduce((a, b) => a + b, 0));
+            } else if (agg === 'max') {
+              line1 = String(Math.max(...nums));
+            } else {
+              line1 = String(Math.min(...nums));
+            }
+          } else {
+            const sub = nums.filter((x) => predA!(x));
+            if (agg === 'sum') line1 = String(sub.reduce((a, b) => a + b, 0));
+            else if (agg === 'count') line1 = String(sub.length);
+            else if (agg === 'max') line1 = sub.length === 0 ? '0' : String(Math.max(...sub));
+            else line1 = sub.length === 0 ? String(limit + 1) : String(Math.min(...sub));
+          }
+          const cntB = nums.filter((x) => predB(x)).length;
+          return `${line1}\n${flagCheck(cntB) ? 'YES' : 'NO'}`;
+        });
+        expect(actual).toEqual(d.tests.map((tc) => tc.expected));
+      }
+    }
   }, 5000);
 });
 

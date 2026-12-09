@@ -1152,6 +1152,8 @@ function indentCode(code: string | undefined, spaces: number): string {
   return code.split('\n').map((line) => (line.trim() ? pad + line : '')).join('\n') + '\n';
 }
 
+export const L3_RADIX_BASES: number[] = [3, 4, 5, 6, 7, 9, 11, 12, 13, 14, 15];
+
 function getRadixName(p: number): string {
   if (p === 2) return 'в двоичной системе счисления';
   if (p === 8) return 'в восьмеричной системе счисления';
@@ -1553,7 +1555,7 @@ function makeConditionForFamily(
     }
 
     case 'radix_sum_div': {
-      const p = rng.int(2, 16);
+      const p = rng.pick(L3_RADIX_BASES);
       const k = rng.int(2, 9);
       const radName = getRadixName(p);
       return {
@@ -1585,8 +1587,8 @@ function makeConditionForFamily(
     }
 
     case 'radix_has_digit': {
-      const p = rng.pick([2, 3, 4, 5, 6, 7, 8, 9, 10, 16]);
-      const d = rng.int(0, p - 1);
+      const p = rng.pick(L3_RADIX_BASES);
+      const d = rng.int(0, Math.min(p - 1, 9));
       const dStr = p === 16 && d >= 10 ? 'ABCDEF'[d - 10] : String(d);
       const isNamed = p === 2 || p === 8 || p === 16;
       const radName = getRadixName(p);
