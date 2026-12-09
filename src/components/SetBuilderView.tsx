@@ -400,6 +400,7 @@ export function SetBuilderView({
   const [elapsedSeconds, setElapsedSeconds] = useState<number>(() => savedState?.elapsedSeconds ?? 0);
   const [isPaused, setIsPaused] = useState<boolean>(() => savedState?.isPaused ?? false);
   const [isFinished, setIsFinished] = useState<boolean>(() => savedState?.isFinished ?? false);
+  const justFinishedRef = useRef<boolean>(false);
   const [showConfirmModal, setShowConfirmModal] = useState<boolean>(false);
   const [showFeaturesModal, setShowFeaturesModal] = useState<boolean>(false);
   const [buildNonce, setBuildNonce] = useState<number>(0);
@@ -1053,6 +1054,7 @@ export function SetBuilderView({
       };
     }
     setPanelStates(newPanelStates);
+    justFinishedRef.current = true;
     setIsFinished(true);
     setShowConfirmModal(false);
 
@@ -1091,6 +1093,24 @@ export function SetBuilderView({
       confirmFinish();
     }
   };
+
+  useEffect(() => {
+    if (!isFinished || !justFinishedRef.current) return;
+    justFinishedRef.current = false;
+    const rafId = requestAnimationFrame(() => {
+      const el = document.getElementById('set-summary-block');
+      if (!el) return;
+      const prefersReducedMotion =
+        typeof window !== 'undefined' &&
+        typeof window.matchMedia === 'function' &&
+        window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      el.scrollIntoView({
+        behavior: prefersReducedMotion ? 'auto' : 'smooth',
+        block: 'start',
+      });
+    });
+    return () => cancelAnimationFrame(rafId);
+  }, [isFinished]);
 
   // Download ZIP Archive
   const handleDownloadZip = async () => {
@@ -2054,7 +2074,7 @@ export function SetBuilderView({
           {isFinished && (
             <div
               id="set-summary-block"
-              className="bg-theme-card border border-theme-border rounded-2xl p-5 sm:p-6 shadow-sm space-y-4"
+              className="scroll-mt-20 lg:scroll-mt-24 bg-theme-card border border-theme-border rounded-2xl p-5 sm:p-6 shadow-sm space-y-4"
             >
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-theme-border pb-4">
                 <div>
