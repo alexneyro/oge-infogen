@@ -681,10 +681,12 @@ export function VariantView({ userId, onVariantInfoChange, onFinish }: VariantVi
         typeof window !== 'undefined' &&
         typeof window.matchMedia === 'function' &&
         window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-      el.scrollIntoView({
-        behavior: prefersReducedMotion ? 'auto' : 'smooth',
-        block: 'start',
-      });
+      if (typeof el.scrollIntoView === 'function') {
+        el.scrollIntoView({
+          behavior: prefersReducedMotion ? 'auto' : 'smooth',
+          block: 'start',
+        });
+      }
     });
     return () => cancelAnimationFrame(rafId);
   }, [isSubmitted]);

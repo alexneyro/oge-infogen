@@ -805,57 +805,80 @@ describe('Session Storage Persistence & Restoration Suite', () => {
     it('triggers auto-submit exactly once when countdown timer reaches 0', () => {
       vi.useFakeTimers();
       const scrollToSpy = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+      const originalScrollIntoView = Element.prototype.scrollIntoView;
+      const scrollIntoViewSpy = vi.fn();
+      Element.prototype.scrollIntoView = scrollIntoViewSpy as any;
+      const rafSpy = vi
+        .spyOn(window, 'requestAnimationFrame')
+        .mockImplementation((cb: FrameRequestCallback) => {
+          cb(0);
+          return 1;
+        });
+      const cancelRafSpy = vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => {});
 
-      const variantConfig = {
-        seed: 'OGE-AUTOFINISH',
-        difficulties: [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1] as any,
-        contentVersion: 2,
-      };
-      const code = encodeVariant(variantConfig);
-      sessionStorage.setItem(
-        VARIANT_STORAGE_KEY,
-        JSON.stringify({
-          version: VARIANT_STORAGE_VERSION,
-          code,
-          taskStates: {},
-          isSubmitted: false,
-          timeRemaining: 2,
-          isPaused: false,
-        })
-      );
+      try {
+        const variantConfig = {
+          seed: 'OGE-AUTOFINISH',
+          difficulties: [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1] as any,
+          contentVersion: 2,
+        };
+        const code = encodeVariant(variantConfig);
+        sessionStorage.setItem(
+          VARIANT_STORAGE_KEY,
+          JSON.stringify({
+            version: VARIANT_STORAGE_VERSION,
+            code,
+            taskStates: {},
+            isSubmitted: false,
+            timeRemaining: 2,
+            isPaused: false,
+          })
+        );
 
-      const mockVariantInfoChange = vi.fn();
-      render(<VariantView onVariantInfoChange={mockVariantInfoChange} />);
+        const mockVariantInfoChange = vi.fn();
+        render(<VariantView onVariantInfoChange={mockVariantInfoChange} />);
 
-      // At start, not submitted yet
-      expect(scrollToSpy).not.toHaveBeenCalled();
+        // At start, not submitted yet
+        expect(scrollToSpy).not.toHaveBeenCalled();
+        expect(scrollIntoViewSpy).not.toHaveBeenCalled();
 
-      // Advance by 1 second -> timeRemaining becomes 1
-      act(() => {
-        vi.advanceTimersByTime(1000);
-      });
-      expect(scrollToSpy).not.toHaveBeenCalled();
+        // Advance by 1 second -> timeRemaining becomes 1
+        act(() => {
+          vi.advanceTimersByTime(1000);
+        });
+        expect(scrollToSpy).not.toHaveBeenCalled();
+        expect(scrollIntoViewSpy).not.toHaveBeenCalled();
 
-      // Advance by 1 second -> timeRemaining becomes 0 -> auto-submit triggers
-      act(() => {
-        vi.advanceTimersByTime(1000);
-      });
-      expect(scrollToSpy).toHaveBeenCalledTimes(1);
+        // Advance by 1 second -> timeRemaining becomes 0 -> auto-submit triggers
+        act(() => {
+          vi.advanceTimersByTime(1000);
+        });
+        expect(scrollToSpy).not.toHaveBeenCalled();
+        expect(scrollIntoViewSpy).toHaveBeenCalledTimes(1);
 
-      // Advance further by multiple seconds -> ensures auto-finish is called strictly once
-      act(() => {
-        vi.advanceTimersByTime(5000);
-      });
-      expect(scrollToSpy).toHaveBeenCalledTimes(1);
+        // Advance further by multiple seconds -> ensures auto-finish is called strictly once
+        act(() => {
+          vi.advanceTimersByTime(5000);
+        });
+        expect(scrollToSpy).not.toHaveBeenCalled();
+        expect(scrollIntoViewSpy).toHaveBeenCalledTimes(1);
 
-      // Results summary and finished badge are displayed
-      expect(screen.getByText(/Итоговая сводка результатов варианта/i)).toBeTruthy();
+        // Results summary and finished badge are displayed
+        expect(screen.getByText(/Итоговая сводка результатов варианта/i)).toBeTruthy();
 
-      // SessionBanner is not rendered when isSubmitted is true
-      expect(document.querySelector('#session-banner')).toBeNull();
-
-      scrollToSpy.mockRestore();
-      vi.useRealTimers();
+        // SessionBanner is not rendered when isSubmitted is true
+        expect(document.querySelector('#session-banner')).toBeNull();
+      } finally {
+        if (originalScrollIntoView) {
+          Element.prototype.scrollIntoView = originalScrollIntoView;
+        } else {
+          delete (Element.prototype as Partial<Element>).scrollIntoView;
+        }
+        cancelRafSpy.mockRestore();
+        rafSpy.mockRestore();
+        scrollToSpy.mockRestore();
+        vi.useRealTimers();
+      }
     });
   });
 
