@@ -27,7 +27,7 @@ import { Difficulty, TaskInstance, DIFFICULTY_LABELS, AppMode, MODE_LABELS } fro
 import { LEVEL_STYLES, RANDOM_LEVEL_STYLE } from './levelStyles';
 import { makeRng, hashSeed } from './utils/rng';
 import { VariantView, VariantInfo } from './components/VariantView';
-import { SetBuilderView, SetInfo } from './components/SetBuilderView';
+import { SetBuilderView, SetInfo, SET_STORAGE_KEY } from './components/SetBuilderView';
 import { ThemeToggle } from './components/ThemeToggle';
 import { AuthStub } from './components/AuthStub';
 import { AuthModal } from './components/AuthModal';
@@ -120,6 +120,8 @@ export default function App() {
   const hasUnsentChangesRef = useRef<boolean>(false);
   const assignmentLaunchInFlightRef = useRef<string | null>(null);
   const activeSessionIdRef = useRef<string | null>(null);
+  const finishedAssignmentIdRef = useRef<string | null>(null);
+  const [finishedAssignmentId, setFinishedAssignmentId] = useState<string | null>(null);
   const [initialSetAnswers, setInitialSetAnswers] = useState<Record<number, string> | null>(null);
   const [initialSetElapsed, setInitialSetElapsed] = useState<number>(0);
 
@@ -137,6 +139,8 @@ export default function App() {
     }
     setActiveSessionId(null);
     activeSessionIdRef.current = null;
+    finishedAssignmentIdRef.current = null;
+    setFinishedAssignmentId(null);
     setAssignmentMeta(null);
     setPendingAssignmentId(null);
     pendingAssignmentIdRef.current = null;
@@ -869,6 +873,7 @@ export default function App() {
       activeMode === 'set' &&
       assignmentMeta?.code &&
       assignmentMeta.assignmentId &&
+      assignmentMeta.assignmentId !== finishedAssignmentIdRef.current &&
       user?.id &&
       !activeSessionId &&
       !assignmentLaunchInFlightRef.current
@@ -908,6 +913,16 @@ export default function App() {
       const assignmentType = (detail?.assignmentType || stored.assignmentType || 'homework') as 'homework' | 'classwork';
       const assignmentId = detail?.assignmentId || stored.assignmentId || null;
       const classId = detail?.classId || stored.classId || null;
+
+      if (assignmentId && assignmentId === finishedAssignmentIdRef.current) {
+        try {
+          sessionStorage.removeItem(SET_STORAGE_KEY);
+        } catch {
+          // ignore storage errors
+        }
+      }
+      finishedAssignmentIdRef.current = null;
+      setFinishedAssignmentId(null);
 
       void openOrResumeAssignment({
         code,
@@ -1144,6 +1159,10 @@ export default function App() {
   const handleSetFinish = async (result: { score: number; maxScore: number; seed: string | null; timeSpentSeconds: number; answers: Record<string, unknown> }) => {
     if (!user) return;
     const finishedAssignmentId = pendingAssignmentId || localStorage.getItem('pendingAssignmentId');
+    if (finishedAssignmentId) {
+      finishedAssignmentIdRef.current = finishedAssignmentId;
+      setFinishedAssignmentId(finishedAssignmentId);
+    }
     if (autoSaveTimer.current) {
       clearTimeout(autoSaveTimer.current);
       autoSaveTimer.current = null;
@@ -1186,6 +1205,8 @@ export default function App() {
       setPendingAssignmentId(null);
       pendingAssignmentIdRef.current = null;
       setPendingClassId(null);
+      setInitialSetAnswers(null);
+      setInitialSetElapsed(0);
 
       if (finishedAssignmentId) {
         try {
@@ -1384,6 +1405,22 @@ export default function App() {
               <div className="flex items-center">
                 <button
                   onClick={() => {
+                    if (
+                      activeMode === 'set' &&
+                      finishedAssignmentIdRef.current &&
+                      assignmentMeta?.assignmentId === finishedAssignmentIdRef.current
+                    ) {
+                      return;
+                    }
+                    if (
+                      finishedAssignmentIdRef.current &&
+                      assignmentMeta?.assignmentId === finishedAssignmentIdRef.current
+                    ) {
+                      handleModeChange('set');
+                      return;
+                    }
+                    finishedAssignmentIdRef.current = null;
+                    setFinishedAssignmentId(null);
                     handleModeChange('set');
                     if (assignmentMeta && !activeSessionIdRef.current && userRef.current) {
                       void openOrResumeAssignment({
@@ -1484,6 +1521,22 @@ export default function App() {
             <div className="flex items-center flex-1">
               <button
                 onClick={() => {
+                  if (
+                    activeMode === 'set' &&
+                    finishedAssignmentIdRef.current &&
+                    assignmentMeta?.assignmentId === finishedAssignmentIdRef.current
+                  ) {
+                    return;
+                  }
+                  if (
+                    finishedAssignmentIdRef.current &&
+                    assignmentMeta?.assignmentId === finishedAssignmentIdRef.current
+                  ) {
+                    handleModeChange('set');
+                    return;
+                  }
+                  finishedAssignmentIdRef.current = null;
+                  setFinishedAssignmentId(null);
                   handleModeChange('set');
                   if (assignmentMeta && !activeSessionIdRef.current && userRef.current) {
                     void openOrResumeAssignment({
@@ -1561,6 +1614,7 @@ export default function App() {
             assignmentTitle={assignmentMeta?.title}
             hideReviewUntilFinish={assignmentMeta?.hideReview ?? false}
             isTeacher={profile?.role === 'teacher'}
+            keepFinishedState={Boolean(assignmentMeta?.assignmentId) && assignmentMeta?.assignmentId === finishedAssignmentId}
             initialAnswers={initialSetAnswers ?? undefined}
             initialElapsed={initialSetElapsed}
             onElapsedChange={(elapsed) => {

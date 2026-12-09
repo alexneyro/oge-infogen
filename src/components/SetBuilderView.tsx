@@ -63,6 +63,7 @@ export interface SetBuilderViewProps {
   assignmentTitle?: string;      // название ДЗ
   hideReviewUntilFinish?: boolean; // скрывать разборы до завершения
   isTeacher?: boolean;
+  keepFinishedState?: boolean;
   onRequestAuth?: () => void;
   initialAnswers?: Record<number, string>;
   initialElapsed?: number;
@@ -329,6 +330,7 @@ export function SetBuilderView({
   assignmentTitle,
   hideReviewUntilFinish,
   isTeacher = true,
+  keepFinishedState = false,
   onRequestAuth,
   initialAnswers,
   initialElapsed,
@@ -336,7 +338,17 @@ export function SetBuilderView({
   onElapsedChange,
 }: SetBuilderViewProps = {}) {
   const isAssignmentMode = Boolean(assignmentCode);
-  const savedState = useMemo(() => loadSavedSetState(), []);
+  const savedState = useMemo(() => {
+    const loaded = loadSavedSetState();
+    if (
+      assignmentCode &&
+      loaded?.isFinished &&
+      !(keepFinishedState && loaded.builtCode === assignmentCode)
+    ) {
+      return null;
+    }
+    return loaded;
+  }, []);
   const initialAnswersAppliedRef = useRef(false);
   const initialElapsedAppliedRef = useRef(false);
   const userEditedRef = useRef(false);
@@ -434,6 +446,7 @@ export function SetBuilderView({
   }, [onAnswerChange]);
 
   useEffect(() => {
+    if (isFinished) return;
     if (!onAnswerChangeRef.current) return;
     // В режиме ДЗ не перезаписываем черновик пустым объектом до ручного редактирования или применения начальных ответов
     if (isAssignmentMode && !userEditedRef.current && Object.keys(userAnswers).length === 0) {
@@ -444,7 +457,7 @@ export function SetBuilderView({
       stringAnswers[String(k)] = v;
     }
     onAnswerChangeRef.current(stringAnswers, elapsedSecondsRef.current, taskIdsByPos);
-  }, [userAnswers, isAssignmentMode, taskIdsByPos]);
+  }, [userAnswers, isAssignmentMode, taskIdsByPos, isFinished]);
 
   // Panel check & solution states (position -> { submitted, showSolution, result })
   const [panelStates, setPanelStates] = useState<Record<number, TaskPanelCheckState>>(
@@ -870,10 +883,17 @@ export function SetBuilderView({
       initialAnswersAppliedRef.current = false;
       initialElapsedAppliedRef.current = false;
       setInputCode(assignmentCode);
+      let fired = false;
       const timer = setTimeout(() => {
+        fired = true;
         handleLoadFromCode(assignmentCode);
       }, 50);
-      return () => clearTimeout(timer);
+      return () => {
+        clearTimeout(timer);
+        if (!fired) {
+          loadedAssignmentCodeRef.current = null;
+        }
+      };
     } else if (!assignmentCode) {
       loadedAssignmentCodeRef.current = null;
       setReadyAssignmentCode(null);
