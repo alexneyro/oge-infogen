@@ -334,6 +334,8 @@ export function VariantView({ userId, onVariantInfoChange, onFinish }: VariantVi
   const [printSolutions, setPrintSolutions] = useState<boolean>(false);
   const printMenuRef = useRef<HTMLDivElement>(null);
   const firstVariantTaskRef = useRef<HTMLDivElement>(null);
+  const variantSummaryRef = useRef<HTMLDivElement>(null);
+  const justSubmittedRef = useRef<boolean>(false);
 
   // Close print menu on click outside
   useEffect(() => {
@@ -381,10 +383,10 @@ export function VariantView({ userId, onVariantInfoChange, onFinish }: VariantVi
   // Auto-finish variant when time expires (0 seconds left)
   useEffect(() => {
     if (timeRemaining === 0 && !isSubmitted && variantTasks) {
+      justSubmittedRef.current = true;
       setIsSubmitted(true);
       setFinalElapsedSeconds(EXAM_DURATION_SECONDS);
       setShowConfirmModal(false);
-      window.scrollTo({ top: 0, behavior: 'smooth' });
     }
   }, [timeRemaining, isSubmitted, variantTasks]);
 
@@ -527,6 +529,7 @@ export function VariantView({ userId, onVariantInfoChange, onFinish }: VariantVi
     setCodeError(null);
     setVersionWarning(null);
     setTaskStates({});
+    justSubmittedRef.current = false;
     setIsSubmitted(false);
     setShowConfirmModal(false);
     setExpandedTasks({});
@@ -556,6 +559,7 @@ export function VariantView({ userId, onVariantInfoChange, onFinish }: VariantVi
     setDifficulties(cfg.difficulties);
     setCodeError(null);
     setTaskStates({});
+    justSubmittedRef.current = false;
     setIsSubmitted(false);
     setShowConfirmModal(false);
     setExpandedTasks({});
@@ -616,10 +620,10 @@ export function VariantView({ userId, onVariantInfoChange, onFinish }: VariantVi
   };
 
   const confirmFinishVariant = () => {
+    justSubmittedRef.current = true;
     setFinalElapsedSeconds(EXAM_DURATION_SECONDS - timeRemaining);
     setIsSubmitted(true);
     setShowConfirmModal(false);
-    window.scrollTo({ top: 0, behavior: 'smooth' });
 
     // Аналитика: итог варианта
     const modeCount: Record<number, number> = {};
@@ -666,6 +670,24 @@ export function VariantView({ userId, onVariantInfoChange, onFinish }: VariantVi
       });
     }
   };
+
+  useEffect(() => {
+    if (!isSubmitted || !justSubmittedRef.current) return;
+    const rafId = requestAnimationFrame(() => {
+      justSubmittedRef.current = false;
+      const el = variantSummaryRef.current ?? document.getElementById('variant-summary-block');
+      if (!el) return;
+      const prefersReducedMotion =
+        typeof window !== 'undefined' &&
+        typeof window.matchMedia === 'function' &&
+        window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      el.scrollIntoView({
+        behavior: prefersReducedMotion ? 'auto' : 'smooth',
+        block: 'start',
+      });
+    });
+    return () => cancelAnimationFrame(rafId);
+  }, [isSubmitted]);
 
   const toggleTaskExpand = (idx: number) => {
     setExpandedTasks(prev => ({ ...prev, [idx]: !prev[idx] }));
@@ -988,7 +1010,11 @@ export function VariantView({ userId, onVariantInfoChange, onFinish }: VariantVi
 
           {/* SUMMARY TABLE WHEN SUBMITTED */}
           {isSubmitted && (
-            <div className="bg-theme-card border border-theme-border rounded-2xl p-6 shadow-sm space-y-4">
+            <div
+              id="variant-summary-block"
+              ref={variantSummaryRef}
+              className="bg-theme-card border border-theme-border rounded-2xl p-6 shadow-sm space-y-4 scroll-mt-20 lg:scroll-mt-24"
+            >
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-theme-border pb-4">
                 <div>
                   <h2 className="text-base font-extrabold text-theme-text flex items-center space-x-2">
