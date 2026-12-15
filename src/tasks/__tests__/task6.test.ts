@@ -157,7 +157,7 @@ describe('task6 stage A formatting, pluralTimes & classifyPairsByA', () => {
 
   it('Python and Паскаль renderProgram output matches legacy formatting exactly', () => {
     let compared = 0;
-    for (let i = 0; i < 120; i++) {
+    for (let i = 0; i < 150; i++) {
       const level = ((i % 3) + 1) as 1 | 2 | 3;
       const data = task6.generate(level, makeRng(hashSeed(`t6-pypas-${i}`)));
       if (data.model.negate || data.model.clause1.negate || data.model.clause2?.negate) {
@@ -611,20 +611,24 @@ describe('task6 stage B4 negate in generators', () => {
       expect(d2.correctAnswer).toBe(exp2);
     }
 
+    let l3Neg = 0;
     for (let i = 0; i < 100; i++) {
       const d3 = task6.generate(3, makeRng(hashSeed(`t6-b4-3-${i}`)));
       const m3: ProgramModel = d3.model;
-      expect(m3.negate).toBeFalsy();
-      expect(m3.clause1.negate).toBeFalsy();
-      expect(m3.clause2?.negate).toBeFalsy();
+      const hasClauseNeg3 = Boolean(m3.clause1.negate || m3.clause2?.negate);
+      expect(Boolean(m3.negate && hasClauseNeg3)).toBe(false);
+      if (m3.negate || hasClauseNeg3) l3Neg++;
     }
 
     const l1NegShare = l1Neg / l1Compound;
     const l2NegShare = l2Neg / 250;
+    const l3NegShare = l3Neg / 100;
     expect(l1NegShare).toBeGreaterThanOrEqual(0.1);
     expect(l1NegShare).toBeLessThanOrEqual(0.3);
     expect(l2NegShare).toBeGreaterThanOrEqual(0.15);
     expect(l2NegShare).toBeLessThanOrEqual(0.35);
+    expect(l3NegShare).toBeGreaterThanOrEqual(0.25);
+    expect(l3NegShare).toBeLessThanOrEqual(0.45);
   });
 });
 
@@ -726,4 +730,208 @@ describe('task6 stage B5 arithmetic in Level 2', () => {
     expect(arithShare).toBeLessThanOrEqual(0.30);
   });
 });
+
+describe('task6 stage B6a negate in Level 3', () => {
+  it('verifies negate share in 0.25..0.45, independent brute-force answers, 5-language operators, and НЕ explanation iff negate over 200 L3 seeds', () => {
+    const evalClauseIndep = (c: Clause, s: number, t: number, A: number): boolean => {
+      let lhs = c.variable === 's' ? s : t;
+      if (c.arith) {
+        const m =
+          typeof c.arith.operand === 'number'
+            ? c.arith.operand
+            : c.arith.operand === 's'
+              ? s
+              : t;
+        if (m === 0) return false;
+        lhs = c.arith.op === '%' ? ((lhs % m) + m) % m : Math.floor(lhs / m);
+      }
+      const rhs =
+        typeof c.value === 'number'
+          ? c.value
+          : c.value === 'A'
+            ? A
+            : c.value === 's'
+              ? s
+              : t;
+      let res = false;
+      if (c.op === '>') res = lhs > rhs;
+      else if (c.op === '<') res = lhs < rhs;
+      else if (c.op === '>=') res = lhs >= rhs;
+      else if (c.op === '<=') res = lhs <= rhs;
+      else if (c.op === '==') res = lhs === rhs;
+      else res = lhs !== rhs;
+      return c.negate ? !res : res;
+    };
+
+    const evalModelIndep = (m: ProgramModel, s: number, t: number, A: number): boolean => {
+      const r1 = evalClauseIndep(m.clause1, s, t, A);
+      let r = r1;
+      if (m.clause2 && m.logicalOp) {
+        const r2 = evalClauseIndep(m.clause2, s, t, A);
+        r = m.logicalOp === 'or' ? r1 || r2 : r1 && r2;
+      }
+      return m.negate ? !r : r;
+    };
+
+    const langToken: Record<(typeof LANGUAGES)[number], string> = {
+      Python: 'not (',
+      Паскаль: 'not (',
+      Алгоритмический: 'не (',
+      Бейсик: 'NOT (',
+      'С++': '!(',
+    };
+
+    let negCount = 0;
+    for (let i = 0; i < 200; i++) {
+      const data = task6.generate(3, makeRng(hashSeed(`t6-b6a-${i}`)));
+      const m: ProgramModel = data.model;
+      const hasClauseNeg = Boolean(m.clause1.negate || m.clause2?.negate);
+      expect(Boolean(m.negate && hasClauseNeg)).toBe(false);
+
+      const hasNeg = Boolean(m.negate || hasClauseNeg);
+      if (hasNeg) {
+        negCount++;
+        for (const lang of LANGUAGES) {
+          expect(formatCondition(m, lang)).toContain(langToken[lang]);
+        }
+      }
+
+      const hasNegExplain = data.hint.includes(
+        'Пояснение: НЕ (…) меняет результат условия на противоположный: если условие в скобках истинно, то после НЕ оно ложно, и наоборот.'
+      );
+      expect(hasNegExplain).toBe(hasNeg);
+
+      const validAs: number[] = [];
+      for (let A = -200; A <= 200; A++) {
+        let matches = 0;
+        for (const [s, t] of data.pairs) {
+          const isYes = evalModelIndep(m, s, t, A);
+          if ((data.target === 'YES' && isYes) || (data.target === 'NO' && !isYes)) {
+            matches++;
+          }
+        }
+        if (matches === data.N) validAs.push(A);
+      }
+
+      const expectedAns =
+        data.questionType === 'count'
+          ? String(validAs.length)
+          : data.questionType === 'max'
+            ? String(Math.max(...validAs))
+            : String(Math.min(...validAs));
+      expect(String(data.correctAnswer)).toBe(expectedAns);
+    }
+
+    const negShare = negCount / 200;
+    expect(negShare).toBeGreaterThanOrEqual(0.25);
+    expect(negShare).toBeLessThanOrEqual(0.45);
+  });
+});
+
+describe('task6 stage B6b negative numbers in Level 3', () => {
+  it('allows negative numbers in 40%..75% of L3 tasks, keeps arith operands non-negative, preserves 5-language formatting, and matches brute force over 200 seeds', () => {
+    const evalClauseIndep = (c: Clause, s: number, t: number, A: number): boolean => {
+      let lhs = c.variable === 's' ? s : t;
+      if (c.arith) {
+        const m =
+          typeof c.arith.operand === 'number'
+            ? c.arith.operand
+            : c.arith.operand === 's'
+              ? s
+              : t;
+        if (m === 0) return false;
+        lhs = c.arith.op === '%' ? ((lhs % m) + m) % m : Math.floor(lhs / m);
+      }
+      const rhs =
+        typeof c.value === 'number'
+          ? c.value
+          : c.value === 'A'
+            ? A
+            : c.value === 's'
+              ? s
+              : t;
+      let res = false;
+      if (c.op === '>') res = lhs > rhs;
+      else if (c.op === '<') res = lhs < rhs;
+      else if (c.op === '>=') res = lhs >= rhs;
+      else if (c.op === '<=') res = lhs <= rhs;
+      else if (c.op === '==') res = lhs === rhs;
+      else res = lhs !== rhs;
+      return c.negate ? !res : res;
+    };
+
+    const evalModelIndep = (m: ProgramModel, s: number, t: number, A: number): boolean => {
+      const r1 = evalClauseIndep(m.clause1, s, t, A);
+      let r = r1;
+      if (m.clause2 && m.logicalOp) {
+        const r2 = evalClauseIndep(m.clause2, s, t, A);
+        r = m.logicalOp === 'or' ? r1 || r2 : r1 && r2;
+      }
+      return m.negate ? !r : r;
+    };
+
+    let negTasks = 0;
+    for (let i = 0; i < 200; i++) {
+      const data = task6.generate(3, makeRng(hashSeed(`t6-b6b-${i}`)));
+      const m: ProgramModel = data.model;
+      const pairs: [number, number][] = data.pairs;
+
+      if (pairs.some(([s, t]) => s < 0 || t < 0)) {
+        negTasks++;
+      }
+
+      for (const c of [m.clause1, m.clause2]) {
+        if (c?.arith) {
+          const isS = c.variable === 's';
+          for (const [s, t] of pairs) {
+            const val = isS ? s : t;
+            expect(val).toBeGreaterThanOrEqual(0);
+            expect(val).toBeLessThanOrEqual(20);
+          }
+        }
+      }
+
+      expect(data.questionStr).not.toMatch(/-\s+\d/);
+      for (const [s, t] of pairs) {
+        expect(data.questionStr).toContain(`(${s}, ${t})`);
+      }
+
+      const hasA = m.clause1.value === 'A' || m.clause2?.value === 'A';
+      for (const lang of LANGUAGES) {
+        const cond = formatCondition(m, lang);
+        expect(cond.length).toBeGreaterThan(0);
+        expect(cond).not.toMatch(/-\s+\d/);
+        expect(areParensBalanced(cond)).toBe(true);
+        const prog = renderProgram(m, lang, hasA);
+        expect(prog).not.toMatch(/-\s+\d/);
+      }
+
+      const validAs: number[] = [];
+      for (let A = -200; A <= 200; A++) {
+        let matches = 0;
+        for (const [s, t] of pairs) {
+          const isYes = evalModelIndep(m, s, t, A);
+          if ((data.target === 'YES' && isYes) || (data.target === 'NO' && !isYes)) {
+            matches++;
+          }
+        }
+        if (matches === data.N) validAs.push(A);
+      }
+
+      const expectedAns =
+        data.questionType === 'count'
+          ? String(validAs.length)
+          : data.questionType === 'max'
+            ? String(Math.max(...validAs))
+            : String(Math.min(...validAs));
+      expect(String(data.correctAnswer)).toBe(expectedAns);
+    }
+
+    const negShare = negTasks / 200;
+    expect(negShare).toBeGreaterThanOrEqual(0.40);
+    expect(negShare).toBeLessThanOrEqual(0.75);
+  });
+});
+
+
 

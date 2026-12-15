@@ -1129,8 +1129,29 @@ const generateLevel3 = (rng: RNG) => {
       ? { clause1: clauseConst, clause2: clauseA, logicalOp: logOp }
       : { clause1: clauseA, clause2: clauseConst, logicalOp: logOp };
 
+    if (rng.next() < 0.35) {
+      const negRoll = rng.next();
+      if (negRoll < 0.35) {
+        if (rng.next() < 0.5) {
+          model.clause1.negate = true;
+        } else if (model.clause2) {
+          model.clause2.negate = true;
+        }
+      } else if (negRoll < 0.60) {
+        model.clause1.negate = true;
+        if (model.clause2) {
+          model.clause2.negate = true;
+        }
+      } else {
+        model.negate = true;
+      }
+    }
+
     const hasArith = Boolean(clauseConst.arith || clauseA.arith);
     const useNegatives = !hasArith && (rng.next() < 0.45);
+    const freeVar: 's' | 't' | null =
+      constHasArith !== aHasArith ? (constHasArith ? aVar : constVar) : null;
+    const freeVarUseNegatives = freeVar !== null && rng.next() < 0.75;
 
     const sIsDivisor = (clauseConst.arith?.operand === 's') || (clauseA.arith?.operand === 's');
     const tIsDivisor = (clauseConst.arith?.operand === 't') || (clauseA.arith?.operand === 't');
@@ -1160,12 +1181,16 @@ const generateLevel3 = (rng: RNG) => {
         } else {
           if (sIsDivisor) {
             s = rng.int(1, 15);
+          } else if (freeVarUseNegatives && freeVar === 's') {
+            s = rng.int(-10, 15);
           } else {
             s = rng.int(0, 20);
           }
 
           if (tIsDivisor) {
             t = rng.int(1, 15);
+          } else if (freeVarUseNegatives && freeVar === 't') {
+            t = rng.int(-10, 15);
           } else {
             t = rng.int(0, 20);
           }
@@ -1260,6 +1285,9 @@ const generateLevel3 = (rng: RNG) => {
   explanationLines.push(`ПОЛНЫЙ ПОШАГОВЫЙ РАЗБОР:\n`);
   explanationLines.push(`Условие программы (Python): ${pythonCond}`);
   explanationLines.push(`Целевой результат: ровно ${N} ${pluralTimes(N)} выводится "${target}".\n`);
+  if (model.negate || model.clause1.negate || model.clause2?.negate) {
+    explanationLines.push(`Пояснение: НЕ (…) меняет результат условия на противоположный: если условие в скобках истинно, то после НЕ оно ложно, и наоборот.\n`);
+  }
 
   explanationLines.push(`1) Пояснение к условным операторам:`);
   if (model.clause1.arith) {
