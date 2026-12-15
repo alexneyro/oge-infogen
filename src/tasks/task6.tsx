@@ -27,12 +27,14 @@ export interface Clause {
   };
   op: ComparisonOp;
   value: number | 'A' | 's' | 't';
+  negate?: boolean;
 }
 
 export interface ProgramModel {
   clause1: Clause;
   clause2?: Clause;
   logicalOp?: LogicalOp;
+  negate?: boolean;
 }
 
 export function formatClauseIndex(clause: Clause): string {
@@ -55,17 +57,29 @@ export function formatClauseIndex(clause: Clause): string {
   } else {
     valStr = clause.value === 's' ? 'i[0]' : 'i[1]';
   }
-  return `${lhs} ${clause.op} ${valStr}`;
+  const expr = `${lhs} ${clause.op} ${valStr}`;
+  return clause.negate ? `not (${expr})` : expr;
 }
 
 export function formatConditionIndex(model: ProgramModel): string {
   const c1 = formatClauseIndex(model.clause1);
+  let cond: string;
   if (!model.clause2 || !model.logicalOp) {
-    return c1;
+    cond = c1;
+  } else {
+    const c2 = formatClauseIndex(model.clause2);
+    const op = model.logicalOp === 'or' ? 'or' : 'and';
+    cond = `(${c1}) ${op} (${c2})`;
   }
-  const c2 = formatClauseIndex(model.clause2);
-  const op = model.logicalOp === 'or' ? 'or' : 'and';
-  return `(${c1}) ${op} (${c2})`;
+  return model.negate ? `not (${cond})` : cond;
+}
+
+export function buildIfCondIndex(model: ProgramModel, target: 'YES' | 'NO'): string {
+  if (model.negate && target === 'NO') {
+    return formatConditionIndex({ ...model, negate: false });
+  }
+  const condIndex = formatConditionIndex(model);
+  return target === 'YES' ? condIndex : `not (${condIndex})`;
 }
 
 export function pluralTimes(n: number): string {
@@ -132,38 +146,74 @@ export function formatClause(clause: Clause, lang: Language = 'Python'): string 
 
   const valStr = typeof clause.value === 'number' ? String(clause.value) : String(clause.value);
 
-  return `${lhs} ${opStr} ${valStr}`;
+  const expr = `${lhs} ${opStr} ${valStr}`;
+  if (clause.negate) {
+    switch (lang) {
+      case 'Python':
+      case 'Паскаль':
+        return `not (${expr})`;
+      case 'Алгоритмический':
+        return `не (${expr})`;
+      case 'Бейсик':
+        return `NOT (${expr})`;
+      case 'С++':
+        return `!(${expr})`;
+    }
+  }
+  return expr;
 }
 
 export function formatCondition(model: ProgramModel, lang: Language): string {
   const c1 = formatClause(model.clause1, lang);
+  let cond: string;
   if (!model.clause2 || !model.logicalOp) {
-    return c1;
-  }
-  const c2 = formatClause(model.clause2, lang);
+    cond = c1;
+  } else {
+    const c2 = formatClause(model.clause2, lang);
 
-  switch (lang) {
-    case 'Python': {
-      const op = model.logicalOp === 'or' ? 'or' : 'and';
-      return `(${c1}) ${op} (${c2})`;
-    }
-    case 'Паскаль': {
-      const op = model.logicalOp === 'or' ? 'or' : 'and';
-      return `(${c1}) ${op} (${c2})`;
-    }
-    case 'Алгоритмический': {
-      const op = model.logicalOp === 'or' ? 'или' : 'и';
-      return `${c1} ${op} ${c2}`;
-    }
-    case 'Бейсик': {
-      const op = model.logicalOp === 'or' ? 'OR' : 'AND';
-      return `${c1} ${op} ${c2}`;
-    }
-    case 'С++': {
-      const op = model.logicalOp === 'or' ? '||' : '&&';
-      return `${c1} ${op} ${c2}`;
+    switch (lang) {
+      case 'Python': {
+        const op = model.logicalOp === 'or' ? 'or' : 'and';
+        cond = `(${c1}) ${op} (${c2})`;
+        break;
+      }
+      case 'Паскаль': {
+        const op = model.logicalOp === 'or' ? 'or' : 'and';
+        cond = `(${c1}) ${op} (${c2})`;
+        break;
+      }
+      case 'Алгоритмический': {
+        const op = model.logicalOp === 'or' ? 'или' : 'и';
+        cond = `${c1} ${op} ${c2}`;
+        break;
+      }
+      case 'Бейсик': {
+        const op = model.logicalOp === 'or' ? 'OR' : 'AND';
+        cond = `${c1} ${op} ${c2}`;
+        break;
+      }
+      case 'С++': {
+        const op = model.logicalOp === 'or' ? '||' : '&&';
+        cond = `${c1} ${op} ${c2}`;
+        break;
+      }
     }
   }
+
+  if (model.negate) {
+    switch (lang) {
+      case 'Python':
+      case 'Паскаль':
+        return `not (${cond})`;
+      case 'Алгоритмический':
+        return `не (${cond})`;
+      case 'Бейсик':
+        return `NOT (${cond})`;
+      case 'С++':
+        return `!(${cond})`;
+    }
+  }
+  return cond;
 }
 
 export function renderProgram(model: ProgramModel, lang: Language, hasA = false): string {
@@ -253,22 +303,25 @@ export function evalClause(clause: Clause, s: number, t: number, A: number): boo
   } else {
     target = clause.value === 's' ? s : t;
   }
+  let result: boolean;
   switch (clause.op) {
-    case '>': return val > target;
-    case '<': return val < target;
-    case '>=': return val >= target;
-    case '<=': return val <= target;
-    case '==': return val === target;
-    case '!=': return val !== target;
+    case '>': result = val > target; break;
+    case '<': result = val < target; break;
+    case '>=': result = val >= target; break;
+    case '<=': result = val <= target; break;
+    case '==': result = val === target; break;
+    case '!=': result = val !== target; break;
   }
+  return clause.negate === true ? !result : result;
 }
 
 export function evalModel(model: ProgramModel, s: number, t: number, A: number): boolean {
-  const res1 = evalClause(model.clause1, s, t, A);
-  if (!model.clause2 || !model.logicalOp) return res1;
-  const res2 = evalClause(model.clause2, s, t, A);
-  if (model.logicalOp === 'or') return res1 || res2;
-  return res1 && res2;
+  let result = evalClause(model.clause1, s, t, A);
+  if (model.clause2 && model.logicalOp) {
+    const res2 = evalClause(model.clause2, s, t, A);
+    result = model.logicalOp === 'or' ? result || res2 : result && res2;
+  }
+  return model.negate === true ? !result : result;
 }
 
 export function classifyPairsByA(
@@ -440,6 +493,23 @@ const generateLevel1 = (rng: RNG) => {
       }
     }
 
+    if (model.clause2 && rng.next() < 0.20) {
+      const pickFirst = rng.next() < 0.5;
+      if (pickFirst) {
+        if (model.clause1.op !== '!=') {
+          model.clause1.negate = true;
+        } else if (model.clause2.op !== '!=') {
+          model.clause2.negate = true;
+        }
+      } else {
+        if (model.clause2.op !== '!=') {
+          model.clause2.negate = true;
+        } else if (model.clause1.op !== '!=') {
+          model.clause1.negate = true;
+        }
+      }
+    }
+
     const hasArith = Boolean(model.clause1.arith || model.clause2?.arith);
 
     const sIsDivisor = (model.clause1.arith?.operand === 's') || (model.clause2?.arith?.operand === 's');
@@ -478,7 +548,7 @@ const generateLevel1 = (rng: RNG) => {
       let eqRuleOk = true;
       for (let ci = 0; ci < eqClauses.length; ci++) {
         const c = eqClauses[ci];
-        const eqClause: Clause = { ...c, op: '==' };
+        const eqClause: Clause = { ...c, op: '==', negate: false };
         const eqIndices: number[] = [];
         const nonEqIndices: number[] = [];
         for (let idx = 0; idx < numPairs; idx++) {
@@ -501,7 +571,7 @@ const generateLevel1 = (rng: RNG) => {
           // Prefer indices where other eq-clauses are not currently satisfied to avoid clobbering
           const otherEqClauses = eqClauses
             .filter((_, j) => j !== ci)
-            .map((oc): Clause => ({ ...oc, op: '==' }));
+            .map((oc): Clause => ({ ...oc, op: '==', negate: false }));
           const cleanNonEq: number[] = [];
           const sharedNonEq: number[] = [];
           for (const idx of nonEqIndices) {
@@ -565,7 +635,7 @@ const generateLevel1 = (rng: RNG) => {
       if (eqClauses.length > 0) {
         let allInRange = true;
         for (const c of eqClauses) {
-          const eqClause: Clause = { ...c, op: '==' };
+          const eqClause: Clause = { ...c, op: '==', negate: false };
           let eqCnt = 0;
           for (const [s, t] of pairs) {
             if (evalClause(eqClause, s, t, 0)) eqCnt++;
@@ -621,7 +691,8 @@ const generateLevel1 = (rng: RNG) => {
   const breakdownLines: string[] = [];
   breakdownLines.push(`Проверим условие для каждой из ${pairs.length} пар чисел:\n`);
 
-  if (model.clause1.arith || (model.clause2 && model.clause2.arith)) {
+  const hasNegate = Boolean(model.negate || model.clause1.negate || model.clause2?.negate);
+  if (model.clause1.arith || (model.clause2 && model.clause2.arith) || hasNegate) {
     breakdownLines.push(`Пояснение к операторам:`);
     if (model.clause1.arith) {
       const desc = getArithDescription(model.clause1);
@@ -630,6 +701,9 @@ const generateLevel1 = (rng: RNG) => {
     if (model.clause2 && model.clause2.arith) {
       const desc = getArithDescription(model.clause2);
       if (desc) breakdownLines.push(`- ${desc}`);
+    }
+    if (hasNegate) {
+      breakdownLines.push(`- НЕ (…) меняет результат условия на противоположный: если условие в скобках истинно, то после НЕ оно ложно, и наоборот.`);
     }
     breakdownLines.push(``);
   }
@@ -652,18 +726,36 @@ const generateLevel1 = (rng: RNG) => {
       c2Str = c2Str.replace(/\bs\b/g, String(s)).replace(/\bt\b/g, String(t));
     }
 
+    let c1Status = c1 ? 'истина' : 'ложь';
+    if (model.clause1.negate) {
+      const c1Raw = evalClause({ ...model.clause1, negate: false }, s, t, 0);
+      c1Status = `${c1Raw ? 'истина' : 'ложь'} → после НЕ: ${c1 ? 'истина' : 'ложь'}`;
+    }
+
+    let c2Status = c2 ? 'истина' : 'ложь';
+    if (model.clause2?.negate) {
+      const c2Raw = evalClause({ ...model.clause2, negate: false }, s, t, 0);
+      c2Status = `${c2Raw ? 'истина' : 'ложь'} → после НЕ: ${c2 ? 'истина' : 'ложь'}`;
+    }
+
+    const exprBody =
+      `${c1Str} [${c1Status}] ` +
+      `${model.clause2 ? `${opRu} ${c2Str} [${c2Status}] ` : ''}`;
+
+    const modelNegNote = model.negate
+      ? `not (${exprBody.trimEnd()}) [${!res ? 'истина' : 'ложь'} → после НЕ: ${res ? 'истина' : 'ложь'}] `
+      : exprBody;
+
     breakdownLines.push(
       `${i + 1}) Пара (${s}, ${t}): ` +
-      `${c1Str} [${c1 ? 'истина' : 'ложь'}] ` +
-      `${model.clause2 ? `${opRu} ${c2Str} [${c2 ? 'истина' : 'ложь'}] ` : ''}` +
+      modelNegNote +
       `=> результат: ${output} ${isTarget ? '✓' : ''}`
     );
   }
 
   breakdownLines.push(`\nВсего выведено "${target}": ${correctAnswer} ${pluralTimes(targetCount)}.`);
 
-  const condIndex = formatConditionIndex(model);
-  const ifCond = target === 'YES' ? condIndex : `not (${condIndex})`;
+  const ifCond = buildIfCondIndex(model, target);
   const pythonSnippet = 
 `x = [${pairsStr}]  # пары чисел (s, t)
 cnt = 0
@@ -723,6 +815,19 @@ const generateLevel2 = (rng: RNG) => {
     model = aInSecondClause
       ? { clause1: clauseConst, clause2: clauseA, logicalOp: logOp }
       : { clause1: clauseA, clause2: clauseConst, logicalOp: logOp };
+
+    const hasArith = Boolean(model.clause1.arith || model.clause2?.arith);
+    if (!hasArith && rng.next() < 0.25) {
+      if (rng.next() < 0.60) {
+        if (rng.next() < 0.5) {
+          model.clause1.negate = true;
+        } else if (model.clause2) {
+          model.clause2.negate = true;
+        }
+      } else {
+        model.negate = true;
+      }
+    }
 
     const useNegatives = rng.next() < 0.80;
 
@@ -837,6 +942,9 @@ const generateLevel2 = (rng: RNG) => {
   explanationLines.push(`ПОЛНЫЙ ПОШАГОВЫЙ РАЗБОР:\n`);
   explanationLines.push(`Условие программы (Python): ${pythonCond}`);
   explanationLines.push(`Целевой результат: ровно ${N} ${pluralTimes(N)} выводится "${target}".\n`);
+  if (model.negate || model.clause1.negate || model.clause2?.negate) {
+    explanationLines.push(`Пояснение: НЕ (…) меняет результат условия на противоположный: если условие в скобках истинно, то после НЕ оно ложно, и наоборот.\n`);
+  }
 
   explanationLines.push(`1) Анализ 9 пар чисел:`);
   explanationLines.push(`   - Пары, которые ВСЕГДА выводят "${target}" (независимо от A): ${alwaysMatches.length > 0 ? alwaysMatches.join(', ') : 'нет'}`);
@@ -860,8 +968,7 @@ const generateLevel2 = (rng: RNG) => {
 
   explanationLines.push(`\nПравильный ответ: ${correctAnswer}`);
 
-  const condIndex = formatConditionIndex(model);
-  const ifCond = target === 'YES' ? condIndex : `not (${condIndex})`;
+  const ifCond = buildIfCondIndex(model, target);
 
   let pythonSnippet = '';
   if (questionType === 'count') {
@@ -1149,8 +1256,7 @@ const generateLevel3 = (rng: RNG) => {
 
   explanationLines.push(`\nПравильный ответ: ${correctAnswer}`);
 
-  const condIndex = formatConditionIndex(model);
-  const ifCond = target === 'YES' ? condIndex : `not (${condIndex})`;
+  const ifCond = buildIfCondIndex(model, target);
 
   let pythonSnippet = '';
   if (questionType === 'count') {

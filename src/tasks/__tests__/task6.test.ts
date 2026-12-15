@@ -3,7 +3,12 @@ import {
   task6,
   Clause,
   ProgramModel,
+  LANGUAGES,
   renderProgram,
+  formatClause,
+  formatCondition,
+  formatConditionIndex,
+  buildIfCondIndex,
   evalClause,
   evalModel,
   pluralTimes,
@@ -151,9 +156,14 @@ describe('task6 stage A formatting, pluralTimes & classifyPairsByA', () => {
   });
 
   it('Python and Паскаль renderProgram output matches legacy formatting exactly', () => {
+    let compared = 0;
     for (let i = 0; i < 120; i++) {
       const level = ((i % 3) + 1) as 1 | 2 | 3;
       const data = task6.generate(level, makeRng(hashSeed(`t6-pypas-${i}`)));
+      if (data.model.negate || data.model.clause1.negate || data.model.clause2?.negate) {
+        continue;
+      }
+      compared++;
       const hasA = data.model.clause1?.value === 'A' || data.model.clause2?.value === 'A';
 
       expect(renderProgram(data.model, 'Python', hasA)).toBe(
@@ -163,6 +173,7 @@ describe('task6 stage A formatting, pluralTimes & classifyPairsByA', () => {
         legacyRenderPyPas(data.model, 'Паскаль', hasA)
       );
     }
+    expect(compared).toBeGreaterThan(100);
   });
 
   it('classifyPairsByA matches independent brute force over A in [-200..200] on 300 L2 and 300 L3 seeds, and classifies t == A as depends', () => {
@@ -219,6 +230,7 @@ describe('task6 stage A formatting, pluralTimes & classifyPairsByA', () => {
     const basicCondToJs = (cond: string): string =>
       cond
         .replace(/([A-Za-z0-9_]+)\s*\\\s*([A-Za-z0-9_]+)/g, 'Math.floor($1 / $2)')
+        .replace(/\bNOT\s*\(/g, '!(')
         .replace(/ MOD /g, ' % ')
         .replace(/ <> /g, ' !== ')
         .replace(/ = /g, ' === ')
@@ -236,8 +248,18 @@ describe('task6 stage A formatting, pluralTimes & classifyPairsByA', () => {
           .map((l) => l.trim())
           .find((l) => l.startsWith('IF ') && l.endsWith(' THEN'));
         expect(ifLine).toBeDefined();
-        expect(ifLine!).not.toContain('(');
-        expect(ifLine!).not.toContain(')');
+        const hasNegate = Boolean(
+          data.model.negate || data.model.clause1.negate || data.model.clause2?.negate
+        );
+        if (!hasNegate) {
+          expect(ifLine!).not.toContain('(');
+          expect(ifLine!).not.toContain(')');
+        } else {
+          expect(ifLine!).toContain('NOT (');
+          const stripped = ifLine!.replace(/NOT \([^()]*\)/g, '');
+          expect(stripped).not.toContain('(');
+          expect(stripped).not.toContain(')');
+        }
 
         const cond = ifLine!.slice(3, -5).trim();
         const jsExpr = basicCondToJs(cond);
@@ -272,7 +294,7 @@ describe('task6 stage B1 Level 1 invariants', () => {
       // 1. Equality 3..5 rule for every == or != clause
       for (const c of clauses) {
         if (c.op === '==' || c.op === '!=') {
-          const eqClause: Clause = { ...c, op: '==' };
+          const eqClause: Clause = { ...c, op: '==', negate: false };
           let eqCount = 0;
           for (const [s, t] of pairs) {
             if (evalClause(eqClause, s, t, 0)) eqCount++;
@@ -360,5 +382,221 @@ describe('task6 stage B2 Level 2 numbers', () => {
     const negShare = negTasks / 600;
     expect(negShare).toBeGreaterThanOrEqual(0.7);
     expect(negShare).toBeLessThanOrEqual(0.9);
+  });
+});
+
+describe('task6 stage B3 negate infrastructure', () => {
+  it('inverts evalClause/evalModel, formats negate across all 5 languages and buildIfCondIndex, and preserves non-negate strings over 200 L1 + 200 L2 models', () => {
+    const langNegPrefix: Record<(typeof LANGUAGES)[number], string> = {
+      Python: 'not (',
+      Паскаль: 'not (',
+      Алгоритмический: 'не (',
+      Бейсик: 'NOT (',
+      'С++': '!(',
+    };
+
+    const comparedByLevel: Record<1 | 2, number> = { 1: 0, 2: 0 };
+
+    for (const level of [1, 2] as const) {
+      for (let i = 0; i < 200; i++) {
+        const data = task6.generate(level, makeRng(hashSeed(`t6-b3-${level}-${i}`)));
+        const orig: ProgramModel = data.model;
+        if (orig.negate || orig.clause1.negate || orig.clause2?.negate) {
+          continue;
+        }
+        comparedByLevel[level]++;
+        const [s, t] = data.pairs[0];
+        const A = level === 1 ? 0 : -5;
+
+        // 1. Non-negated strings match explicit negate: false copies identically
+        const explicitFalse: ProgramModel = {
+          ...orig,
+          negate: false,
+          clause1: { ...orig.clause1, negate: false },
+          ...(orig.clause2 ? { clause2: { ...orig.clause2, negate: false } } : {}),
+        };
+        for (const lang of LANGUAGES) {
+          expect(formatCondition(orig, lang)).toBe(formatCondition(explicitFalse, lang));
+          expect(renderProgram(orig, lang, level === 2)).toBe(
+            renderProgram(explicitFalse, lang, level === 2)
+          );
+        }
+        expect(formatConditionIndex(orig)).toBe(formatConditionIndex(explicitFalse));
+        expect(buildIfCondIndex(orig, 'YES')).toBe(formatConditionIndex(orig));
+        expect(buildIfCondIndex(orig, 'NO')).toBe(`not (${formatConditionIndex(orig)})`);
+
+        // 2. Negate on clause1 (or clause2 when present and i is odd)
+        const useClause2 = Boolean(orig.clause2 && i % 2 === 1);
+        const origClause = useClause2 ? orig.clause2! : orig.clause1;
+        const negClause: Clause = { ...origClause, negate: true };
+        expect(evalClause(negClause, s, t, A)).toBe(!evalClause(origClause, s, t, A));
+
+        const clauseNegModel: ProgramModel = useClause2
+          ? { ...orig, clause2: negClause }
+          : { ...orig, clause1: negClause };
+
+        for (const lang of LANGUAGES) {
+          const fc = formatClause(negClause, lang);
+          expect(fc.startsWith(langNegPrefix[lang])).toBe(true);
+          expect(fc.endsWith(')')).toBe(true);
+          const cond = formatCondition(clauseNegModel, lang);
+          expect(cond).toContain(langNegPrefix[lang]);
+        }
+
+        // 3. Negate on whole model
+        const wholeNegModel: ProgramModel = { ...orig, negate: true };
+        expect(evalModel(wholeNegModel, s, t, A)).toBe(!evalModel(orig, s, t, A));
+
+        for (const lang of LANGUAGES) {
+          const cond = formatCondition(wholeNegModel, lang);
+          expect(cond.startsWith(langNegPrefix[lang])).toBe(true);
+          expect(cond.endsWith(')')).toBe(true);
+          expect(cond.startsWith(`${langNegPrefix[lang]}(${formatClause(orig.clause1, lang)})`) && !orig.clause2).toBe(false);
+        }
+
+        // buildIfCondIndex avoids double negation on model.negate && target === 'NO'
+        expect(buildIfCondIndex(wholeNegModel, 'YES')).toBe(
+          `not (${formatConditionIndex(orig)})`
+        );
+        expect(buildIfCondIndex(wholeNegModel, 'NO')).toBe(formatConditionIndex(orig));
+      }
+    }
+
+    expect(comparedByLevel[1]).toBeGreaterThan(100);
+    expect(comparedByLevel[2]).toBeGreaterThan(100);
+  });
+});
+
+describe('task6 stage B4 negate in generators', () => {
+  it('verifies negate shares, independent answers, invariants, 5-language formatting, and no negate in L3 (250 L1 + 250 L2 + 100 L3 seeds, <= 5s)', () => {
+    const evalClauseIndep = (c: Clause, s: number, t: number, A: number): boolean => {
+      let lhs = c.variable === 's' ? s : t;
+      if (c.arith) {
+        const m =
+          typeof c.arith.operand === 'number'
+            ? c.arith.operand
+            : c.arith.operand === 's'
+              ? s
+              : t;
+        if (m === 0) return false;
+        lhs = c.arith.op === '%' ? ((lhs % m) + m) % m : Math.floor(lhs / m);
+      }
+      const rhs =
+        typeof c.value === 'number'
+          ? c.value
+          : c.value === 'A'
+            ? A
+            : c.value === 's'
+              ? s
+              : t;
+      let res = false;
+      if (c.op === '>') res = lhs > rhs;
+      else if (c.op === '<') res = lhs < rhs;
+      else if (c.op === '>=') res = lhs >= rhs;
+      else if (c.op === '<=') res = lhs <= rhs;
+      else if (c.op === '==') res = lhs === rhs;
+      else res = lhs !== rhs;
+      return c.negate ? !res : res;
+    };
+
+    const evalModelIndep = (m: ProgramModel, s: number, t: number, A: number): boolean => {
+      const r1 = evalClauseIndep(m.clause1, s, t, A);
+      let r = r1;
+      if (m.clause2 && m.logicalOp) {
+        const r2 = evalClauseIndep(m.clause2, s, t, A);
+        r = m.logicalOp === 'or' ? r1 || r2 : r1 && r2;
+      }
+      return m.negate ? !r : r;
+    };
+
+    const langToken: Record<(typeof LANGUAGES)[number], string> = {
+      Python: 'not (',
+      Паскаль: 'not (',
+      Алгоритмический: 'не (',
+      Бейсик: 'NOT (',
+      'С++': '!(',
+    };
+
+    let l1Compound = 0;
+    let l1Neg = 0;
+    let l2Neg = 0;
+
+    for (let i = 0; i < 250; i++) {
+      const d1 = task6.generate(1, makeRng(hashSeed(`t6-b4-1-${i}`)));
+      const m1: ProgramModel = d1.model;
+      expect(m1.negate).toBeFalsy();
+      if (!m1.clause2) {
+        expect(m1.clause1.negate).toBeFalsy();
+      } else {
+        l1Compound++;
+      }
+      if (m1.clause1.negate) expect(m1.clause1.op).not.toBe('!=');
+      if (m1.clause2?.negate) expect(m1.clause2.op).not.toBe('!=');
+      expect(Boolean(m1.clause1.negate && m1.clause2?.negate)).toBe(false);
+
+      if (m1.clause1.negate || m1.clause2?.negate) {
+        l1Neg++;
+        for (const lang of LANGUAGES) {
+          expect(formatCondition(m1, lang)).toContain(langToken[lang]);
+        }
+      }
+
+      let yes1 = 0;
+      for (const [s, t] of d1.pairs) {
+        if (evalModelIndep(m1, s, t, 0)) yes1++;
+      }
+      const exp1 = d1.target === 'YES' ? yes1 : d1.pairs.length - yes1;
+      expect(String(exp1)).toBe(d1.correctAnswer);
+
+      const d2 = task6.generate(2, makeRng(hashSeed(`t6-b4-2-${i}`)));
+      const m2: ProgramModel = d2.model;
+      const hasArith2 = Boolean(m2.clause1.arith || m2.clause2?.arith);
+      const hasClauseNeg2 = Boolean(m2.clause1.negate || m2.clause2?.negate);
+      if (hasArith2) {
+        expect(m2.negate).toBeFalsy();
+        expect(hasClauseNeg2).toBe(false);
+      }
+      expect(Boolean(m2.negate && hasClauseNeg2)).toBe(false);
+      expect(Boolean(m2.clause1.negate && m2.clause2?.negate)).toBe(false);
+
+      if (m2.negate || hasClauseNeg2) {
+        l2Neg++;
+        for (const lang of LANGUAGES) {
+          expect(formatCondition(m2, lang)).toContain(langToken[lang]);
+        }
+      }
+
+      const validAs: number[] = [];
+      for (let A = -200; A <= 200; A++) {
+        let matches = 0;
+        for (const [s, t] of d2.pairs) {
+          const r = evalModelIndep(m2, s, t, A);
+          if ((d2.target === 'YES' && r) || (d2.target === 'NO' && !r)) matches++;
+        }
+        if (matches === d2.N) validAs.push(A);
+      }
+      const exp2 =
+        d2.questionType === 'count'
+          ? String(validAs.length)
+          : d2.questionType === 'max'
+            ? String(Math.max(...validAs))
+            : String(Math.min(...validAs));
+      expect(d2.correctAnswer).toBe(exp2);
+    }
+
+    for (let i = 0; i < 100; i++) {
+      const d3 = task6.generate(3, makeRng(hashSeed(`t6-b4-3-${i}`)));
+      const m3: ProgramModel = d3.model;
+      expect(m3.negate).toBeFalsy();
+      expect(m3.clause1.negate).toBeFalsy();
+      expect(m3.clause2?.negate).toBeFalsy();
+    }
+
+    const l1NegShare = l1Neg / l1Compound;
+    const l2NegShare = l2Neg / 250;
+    expect(l1NegShare).toBeGreaterThanOrEqual(0.1);
+    expect(l1NegShare).toBeLessThanOrEqual(0.3);
+    expect(l2NegShare).toBeGreaterThanOrEqual(0.15);
+    expect(l2NegShare).toBeLessThanOrEqual(0.35);
   });
 });
