@@ -107,7 +107,7 @@ export function formatClause(clause: Clause, lang: Language = 'Python'): string 
         }
       }
       const operandStr = typeof clause.arith.operand === 'number' ? String(clause.arith.operand) : clause.arith.operand;
-      if (lang === 'С++') {
+      if (lang === 'С++' || lang === 'Бейсик') {
         lhs = `${varStr} ${arithOpStr} ${operandStr}`;
       } else {
         lhs = `(${varStr} ${arithOpStr} ${operandStr})`;
@@ -157,7 +157,7 @@ export function formatCondition(model: ProgramModel, lang: Language): string {
     }
     case 'Бейсик': {
       const op = model.logicalOp === 'or' ? 'OR' : 'AND';
-      return `(${c1}) ${op} (${c2})`;
+      return `${c1} ${op} ${c2}`;
     }
     case 'С++': {
       const op = model.logicalOp === 'or' ? '||' : '&&';

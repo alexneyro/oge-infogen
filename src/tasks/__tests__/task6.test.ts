@@ -213,4 +213,47 @@ describe('task6 stage A formatting, pluralTimes & classifyPairsByA', () => {
     expect(res.dependsOnA).toEqual(['(3, 7)']);
     expect(res.neverMatches).toEqual(['(3, 250)']);
   });
+
+  it('Бейсик: строка IF ... THEN не содержит скобок и эквивалентна evalModel на 200 сидах каждого уровня', () => {
+    const basicCondToJs = (cond: string): string =>
+      cond
+        .replace(/([A-Za-z0-9_]+)\s*\\\s*([A-Za-z0-9_]+)/g, 'Math.floor($1 / $2)')
+        .replace(/ MOD /g, ' % ')
+        .replace(/ <> /g, ' !== ')
+        .replace(/ = /g, ' === ')
+        .replace(/ AND /g, ' && ')
+        .replace(/ OR /g, ' || ');
+
+    for (const level of [1, 2, 3] as const) {
+      for (let i = 0; i < 200; i++) {
+        const data = task6.generate(level, makeRng(hashSeed(`t6-basic-${level}-${i}`)));
+        const hasA = data.model.clause1?.value === 'A' || data.model.clause2?.value === 'A';
+        const basic = renderProgram(data.model, 'Бейсик', hasA);
+
+        const ifLine = basic
+          .split('\n')
+          .map((l) => l.trim())
+          .find((l) => l.startsWith('IF ') && l.endsWith(' THEN'));
+        expect(ifLine).toBeDefined();
+        expect(ifLine!).not.toContain('(');
+        expect(ifLine!).not.toContain(')');
+
+        const cond = ifLine!.slice(3, -5).trim();
+        const jsExpr = basicCondToJs(cond);
+        const fn = new Function('s', 't', 'A', `return Boolean(${jsExpr});`) as (
+          s: number,
+          t: number,
+          A: number
+        ) => boolean;
+
+        const aValues = level === 1 ? [0] : Array.from({ length: 31 }, (_, idx) => idx - 5);
+        for (const A of aValues) {
+          for (const [s, t] of data.pairs) {
+            expect(fn(s, t, A)).toBe(evalModel(data.model, s, t, A));
+          }
+        }
+      }
+    }
+  });
 });
+
