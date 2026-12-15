@@ -4,6 +4,7 @@ import {
   Clause,
   ProgramModel,
   renderProgram,
+  evalClause,
   evalModel,
   pluralTimes,
   classifyPairsByA,
@@ -256,4 +257,61 @@ describe('task6 stage A formatting, pluralTimes & classifyPairsByA', () => {
     }
   });
 });
+
+describe('task6 stage B1 Level 1 invariants', () => {
+  it('validates equality rule (3..5 pairs), evalModel answer, arith bounds, arith share, and s == t rule over 600 L1 seeds', () => {
+    let arithTasks = 0;
+    let sEqTOnePair = 0;
+
+    for (let i = 0; i < 600; i++) {
+      const data = task6.generate(1, makeRng(hashSeed(`t6-b1-${i}`)));
+      const model: ProgramModel = data.model;
+      const pairs: [number, number][] = data.pairs;
+      const clauses: Clause[] = model.clause2 ? [model.clause1, model.clause2] : [model.clause1];
+
+      // 1. Equality 3..5 rule for every == or != clause
+      for (const c of clauses) {
+        if (c.op === '==' || c.op === '!=') {
+          const eqClause: Clause = { ...c, op: '==' };
+          let eqCount = 0;
+          for (const [s, t] of pairs) {
+            if (evalClause(eqClause, s, t, 0)) eqCount++;
+          }
+          expect(eqCount).toBeGreaterThanOrEqual(3);
+          expect(eqCount).toBeLessThanOrEqual(5);
+
+          if (!c.arith && c.op === '==' && (c.value === 's' || c.value === 't') && eqCount === 1) {
+            sEqTOnePair++;
+          }
+        }
+      }
+
+      // 2. correctAnswer matches independent count via evalModel
+      let yesCount = 0;
+      for (const [s, t] of pairs) {
+        if (evalModel(model, s, t, 0)) yesCount++;
+      }
+      const expectedAns = data.target === 'YES' ? yesCount : pairs.length - yesCount;
+      expect(Number(data.correctAnswer)).toBe(expectedAns);
+
+      // 3. Arith ranges: s, t >= 0 and variable divisor >= 1
+      const hasArith = clauses.some((c) => Boolean(c.arith));
+      if (hasArith) {
+        arithTasks++;
+        const sIsDivisor = clauses.some((c) => c.arith?.operand === 's');
+        const tIsDivisor = clauses.some((c) => c.arith?.operand === 't');
+        for (const [s, t] of pairs) {
+          expect(s).toBeGreaterThanOrEqual(sIsDivisor ? 1 : 0);
+          expect(t).toBeGreaterThanOrEqual(tIsDivisor ? 1 : 0);
+        }
+      }
+    }
+
+    const arithShare = arithTasks / 600;
+    expect(arithShare).toBeGreaterThanOrEqual(0.3);
+    expect(arithShare).toBeLessThanOrEqual(0.55);
+    expect(sEqTOnePair).toBe(0);
+  });
+});
+
 

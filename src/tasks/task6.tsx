@@ -315,6 +315,9 @@ function getArithDescription(clause: Clause): string {
   const k = clause.arith.operand;
   if (clause.arith.op === '%') {
     if (typeof k === 'number') {
+      if (clause.value === 's' || clause.value === 't') {
+        return `"${v} % ${k}" — остаток от деления числа ${v} на ${k}; сравнивается со значением ${clause.value}`;
+      }
       if (k === 2 && clause.op === '==' && clause.value === 0) {
         return `"${v} % 2 == 0" означает, что число ${v} чётное`;
       }
@@ -332,54 +335,71 @@ function getArithDescription(clause: Clause): string {
       return `"${v} % ${k}" — остаток от деления числа ${v} на ${k}`;
     }
   } else if (clause.arith.op === '//') {
+    if (typeof k === 'number' && (clause.value === 's' || clause.value === 't')) {
+      return `"${v} // ${k}" — результат целочисленного деления числа ${v} на ${k}; сравнивается со значением ${clause.value}`;
+    }
     return `"${v} // ${k}" — результат целочисленного деления числа ${v} на ${k}`;
   }
   return '';
 }
 
-const makeSimpleClause = (varName: 's' | 't', rng?: RNG): Clause => {
-  const ops: ComparisonOp[] = ['>', '<', '>=', '<=', '==', '!='];
-  const op = rng ? rng.pick(ops) : ops[Math.floor(Math.random() * ops.length)];
+const makeSimpleClauseL1 = (varName: 's' | 't', rng: RNG): Clause => {
+  const r = rng.next();
+  let op: ComparisonOp;
+  if (r < 0.2) op = '>';
+  else if (r < 0.4) op = '<';
+  else if (r < 0.6) op = '>=';
+  else if (r < 0.8) op = '<=';
+  else if (r < 0.9) op = '==';
+  else op = '!=';
+
   const otherVar = varName === 's' ? 't' : 's';
-  const compareWithVar = rng ? rng.next() < 0.35 : Math.random() < 0.35;
+  const compareWithVar = rng.next() < 0.35;
   if (compareWithVar) {
     return { variable: varName, op, value: otherVar };
   } else {
-    const val = rng ? rng.int(0, 15) : Math.floor(Math.random() * 16); // 0..15
+    const val = rng.int(0, 15); // 0..15
     return { variable: varName, op, value: val };
   }
 };
 
-const makeArithClauseLevel1 = (varName: 's' | 't', rng?: RNG): Clause => {
+const makeArithClauseL1 = (varName: 's' | 't', rng: RNG): Clause => {
   const ops: ComparisonOp[] = ['>', '<', '>=', '<=', '==', '!='];
+  const kList = [2, 3, 4, 5];
   const otherVar = varName === 's' ? 't' : 's';
-  const arithOp: '%' | '//' = (rng ? rng.next() : Math.random()) < 0.5 ? '%' : '//';
+  const r = rng.next();
 
-  const useVarOperand = (rng ? rng.next() : Math.random()) < 0.35;
-
-  if (useVarOperand) {
+  if (r < 0.35) {
+    // 35%: X % k op r
+    const k = rng.pick(kList);
+    const op: ComparisonOp = rng.next() < 0.7 ? '==' : '!=';
+    const val = rng.next() < 0.5 ? 0 : (op === '==' && k === 2 ? 1 : rng.int(0, k - 1));
+    return { variable: varName, arith: { op: '%', operand: k }, op, value: val };
+  } else if (r < 0.55) {
+    // 20%: X // k op c
+    const k = rng.pick(kList);
+    const op = rng.pick(ops);
+    const val = rng.int(1, 5); // 1..5
+    return { variable: varName, arith: { op: '//', operand: k }, op, value: val };
+  } else if (r < 0.85) {
+    // 30%: экзаменационная форма X % k == Y / X // k == Y
+    const k = rng.pick(kList);
+    const arithOp: '%' | '//' = rng.next() < 0.5 ? '%' : '//';
+    const op: ComparisonOp = rng.next() < 0.8 ? '==' : '!=';
+    return { variable: varName, arith: { op: arithOp, operand: k }, op, value: otherVar };
+  } else {
+    // 15%: делитель-переменная X % Y op r или X // Y op c
+    const arithOp: '%' | '//' = rng.next() < 0.5 ? '%' : '//';
     if (arithOp === '%') {
-      const op = (rng ? rng.next() : Math.random()) < 0.6
-        ? ((rng ? rng.next() : Math.random()) < 0.5 ? '==' : '!=')
-        : (rng ? rng.pick(ops) : ops[Math.floor(Math.random() * ops.length)]);
-      const val = rng ? rng.int(0, 3) : Math.floor(Math.random() * 4); // 0..3
+      const op: ComparisonOp = rng.next() < 0.6
+        ? (rng.next() < 0.5 ? '==' : '!=')
+        : rng.pick(ops);
+      const val = rng.int(0, 3); // 0..3
       return { variable: varName, arith: { op: '%', operand: otherVar }, op, value: val };
     } else {
-      const op = rng ? rng.pick(ops) : ops[Math.floor(Math.random() * ops.length)];
-      const val = rng ? rng.int(1, 4) : Math.floor(Math.random() * 4) + 1; // 1..4
+      const op = rng.pick(ops);
+      const val = rng.int(1, 4); // 1..4
       return { variable: varName, arith: { op: '//', operand: otherVar }, op, value: val };
-    }
-  } else {
-    const kList = [2, 3, 4, 5];
-    const k = rng ? rng.pick(kList) : kList[Math.floor(Math.random() * 4)];
-    if (arithOp === '%') {
-      const op = (rng ? rng.next() : Math.random()) < 0.7 ? '==' : '!=';
-      const val = (rng ? rng.next() : Math.random()) < 0.5 ? 0 : (op === '==' && k === 2 ? 1 : (rng ? rng.int(0, k - 1) : Math.floor(Math.random() * k)));
-      return { variable: varName, arith: { op: '%', operand: k }, op, value: val };
-    } else {
-      const op = rng ? rng.pick(ops) : ops[Math.floor(Math.random() * ops.length)];
-      const val = rng ? rng.int(1, 5) : Math.floor(Math.random() * 5) + 1; // 1..5
-      return { variable: varName, arith: { op: '//', operand: k }, op, value: val };
     }
   }
 };
@@ -397,23 +417,25 @@ const generateLevel1 = (rng: RNG) => {
     attempts++;
     const singleClause = rng.next() < 0.2;
     if (singleClause) {
-      const useArith = rng.next() < 0.5;
-      const clause1 = useArith ? makeArithClauseLevel1('s', rng) : makeSimpleClause('s', rng);
+      const useArith = rng.next() < 0.3;
+      const clause1 = useArith ? makeArithClauseL1('s', rng) : makeSimpleClauseL1('s', rng);
       model = { clause1 };
     } else {
-      const arithChoice = rng.next();
+      const useArith = rng.next() < 0.45;
       const logOp = rng.pick(logicalOps);
-      if (arithChoice < 0.4) {
-        const clause1 = makeArithClauseLevel1('s', rng);
-        const clause2 = makeSimpleClause('t', rng);
-        model = { clause1, clause2, logicalOp: logOp };
-      } else if (arithChoice < 0.8) {
-        const clause1 = makeSimpleClause('s', rng);
-        const clause2 = makeArithClauseLevel1('t', rng);
-        model = { clause1, clause2, logicalOp: logOp };
+      if (useArith) {
+        if (rng.next() < 0.5) {
+          const clause1 = makeArithClauseL1('s', rng);
+          const clause2 = makeSimpleClauseL1('t', rng);
+          model = { clause1, clause2, logicalOp: logOp };
+        } else {
+          const clause1 = makeSimpleClauseL1('s', rng);
+          const clause2 = makeArithClauseL1('t', rng);
+          model = { clause1, clause2, logicalOp: logOp };
+        }
       } else {
-        const clause1 = makeSimpleClause('s', rng);
-        const clause2 = makeSimpleClause('t', rng);
+        const clause1 = makeSimpleClauseL1('s', rng);
+        const clause2 = makeSimpleClauseL1('t', rng);
         model = { clause1, clause2, logicalOp: logOp };
       }
     }
@@ -428,6 +450,16 @@ const generateLevel1 = (rng: RNG) => {
     const usesConstDivT = (model.clause1.variable === 't' && model.clause1.arith?.op === '//' && typeof model.clause1.arith.operand === 'number') ||
                          (model.clause2?.variable === 't' && model.clause2?.arith?.op === '//' && typeof model.clause2.arith.operand === 'number');
 
+    const sMin = !hasArith ? -10 : (sIsDivisor ? 1 : 0);
+    const sMax = !hasArith ? 15 : (usesConstDivS ? 20 : 15);
+    const tMin = !hasArith ? -10 : (tIsDivisor ? 1 : 0);
+    const tMax = !hasArith ? 15 : (usesConstDivT ? 20 : 15);
+
+    const samplePair = (): [number, number] => [rng.int(sMin, sMax), rng.int(tMin, tMax)];
+
+    const modelClauses: Clause[] = model.clause2 ? [model.clause1, model.clause2] : [model.clause1];
+    const eqClauses = modelClauses.filter((c) => c.op === '==' || c.op === '!=');
+
     target = rng.next() < 0.5 ? 'YES' : 'NO';
 
     let pairAttempts = 0;
@@ -439,31 +471,111 @@ const generateLevel1 = (rng: RNG) => {
       pairs = [];
 
       for (let i = 0; i < numPairs; i++) {
-        let s: number;
-        let t: number;
+        pairs.push(samplePair());
+      }
 
-        if (!hasArith) {
-          s = rng.int(-10, 15);
-          t = rng.int(-10, 15);
-        } else {
-          if (sIsDivisor) {
-            s = rng.int(1, 15);
-          } else if (usesConstDivS) {
-            s = rng.int(0, 20);
+      // Правило равенства: для каждого условия с == или != равенство (==) должно выполняться в 3..5 парах из 9
+      let eqRuleOk = true;
+      for (let ci = 0; ci < eqClauses.length; ci++) {
+        const c = eqClauses[ci];
+        const eqClause: Clause = { ...c, op: '==' };
+        const eqIndices: number[] = [];
+        const nonEqIndices: number[] = [];
+        for (let idx = 0; idx < numPairs; idx++) {
+          if (evalClause(eqClause, pairs[idx][0], pairs[idx][1], 0)) {
+            eqIndices.push(idx);
           } else {
-            s = rng.int(0, 15);
-          }
-
-          if (tIsDivisor) {
-            t = rng.int(1, 15);
-          } else if (usesConstDivT) {
-            t = rng.int(0, 20);
-          } else {
-            t = rng.int(0, 15);
+            nonEqIndices.push(idx);
           }
         }
 
-        pairs.push([s, t]);
+        if (eqIndices.length > 5) {
+          eqRuleOk = false;
+          break;
+        }
+
+        if (eqIndices.length < 3) {
+          const desired = rng.int(3, 5);
+          const needed = desired - eqIndices.length;
+
+          // Prefer indices where other eq-clauses are not currently satisfied to avoid clobbering
+          const otherEqClauses = eqClauses
+            .filter((_, j) => j !== ci)
+            .map((oc): Clause => ({ ...oc, op: '==' }));
+          const cleanNonEq: number[] = [];
+          const sharedNonEq: number[] = [];
+          for (const idx of nonEqIndices) {
+            const satisfiesOther = otherEqClauses.some((oc) =>
+              evalClause(oc, pairs[idx][0], pairs[idx][1], 0)
+            );
+            if (satisfiesOther) sharedNonEq.push(idx);
+            else cleanNonEq.push(idx);
+          }
+          const chosenIndices = [
+            ...rng.shuffle(cleanNonEq),
+            ...rng.shuffle(sharedNonEq),
+          ].slice(0, needed);
+
+          const isSimpleVarEq = !c.arith && (c.value === 's' || c.value === 't');
+          for (const idx of chosenIndices) {
+            if (isSimpleVarEq) {
+              const [curS, curT] = pairs[idx];
+              if (c.variable === 's') {
+                if (curS >= tMin && curS <= tMax) {
+                  pairs[idx] = [curS, curS];
+                } else if (curT >= sMin && curT <= sMax) {
+                  pairs[idx] = [curT, curT];
+                } else {
+                  const v = rng.int(Math.max(sMin, tMin), Math.min(sMax, tMax));
+                  pairs[idx] = [v, v];
+                }
+              } else {
+                if (curT >= sMin && curT <= sMax) {
+                  pairs[idx] = [curT, curT];
+                } else if (curS >= tMin && curS <= tMax) {
+                  pairs[idx] = [curS, curS];
+                } else {
+                  const v = rng.int(Math.max(sMin, tMin), Math.min(sMax, tMax));
+                  pairs[idx] = [v, v];
+                }
+              }
+            } else {
+              let implanted = false;
+              for (let tryCount = 0; tryCount < 300; tryCount++) {
+                const [ns, nt] = samplePair();
+                if (evalClause(eqClause, ns, nt, 0)) {
+                  pairs[idx] = [ns, nt];
+                  implanted = true;
+                  break;
+                }
+              }
+              if (!implanted) {
+                eqRuleOk = false;
+                break;
+              }
+            }
+          }
+          if (!eqRuleOk) break;
+        }
+      }
+
+      if (!eqRuleOk) continue;
+
+      // Финальная перепроверка правила равенства (важно, когда оба условия содержат == / !=)
+      if (eqClauses.length > 0) {
+        let allInRange = true;
+        for (const c of eqClauses) {
+          const eqClause: Clause = { ...c, op: '==' };
+          let eqCnt = 0;
+          for (const [s, t] of pairs) {
+            if (evalClause(eqClause, s, t, 0)) eqCnt++;
+          }
+          if (eqCnt < 3 || eqCnt > 5) {
+            allInRange = false;
+            break;
+          }
+        }
+        if (!allInRange) continue;
       }
 
       // Branch coverage check
