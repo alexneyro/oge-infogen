@@ -724,11 +724,11 @@ const generateLevel2 = (rng: RNG) => {
       ? { clause1: clauseConst, clause2: clauseA, logicalOp: logOp }
       : { clause1: clauseA, clause2: clauseConst, logicalOp: logOp };
 
-    const useNegatives = rng.next() < 0.45;
+    const useNegatives = rng.next() < 0.80;
 
     target = rng.next() < 0.5 ? 'YES' : 'NO';
     questionType = rng.pick(questionTypes);
-    N = rng.int(2, 7); // 2..7
+    N = rng.int(3, 8); // 3..8
 
     let pairAttempts = 0;
     let validModelPairsFound = false;

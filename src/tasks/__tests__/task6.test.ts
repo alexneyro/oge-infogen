@@ -314,4 +314,51 @@ describe('task6 stage B1 Level 1 invariants', () => {
   });
 });
 
+describe('task6 stage B2 Level 2 numbers', () => {
+  it('validates N in 3..8, non-empty answer matching brute force, pair ranges, and negative share in 0.70..0.90 over 600 L2 seeds', () => {
+    let negTasks = 0;
 
+    for (let i = 0; i < 600; i++) {
+      const data = task6.generate(2, makeRng(hashSeed(`t6-b2-${i}`)));
+      const N = data.N!;
+
+      expect(N).toBeGreaterThanOrEqual(3);
+      expect(N).toBeLessThanOrEqual(8);
+      expect(data.correctAnswer).toBeTruthy();
+
+      const pairs: [number, number][] = data.pairs;
+      const hasNeg = pairs.some(([s, t]) => s < 0 || t < 0);
+      if (hasNeg) negTasks++;
+
+      const inNegRange = pairs.every(([s, t]) => s >= -10 && s <= 15 && t >= -10 && t <= 15);
+      const inPosRange = pairs.every(([s, t]) => s >= 1 && s <= 22 && t >= 1 && t <= 22);
+      expect(inNegRange || inPosRange).toBe(true);
+      if (hasNeg) {
+        expect(inNegRange).toBe(true);
+      }
+
+      const validAs: number[] = [];
+      for (let A = -200; A <= 200; A++) {
+        let matches = 0;
+        for (const [s, t] of pairs) {
+          const isYes = evalModel(data.model, s, t, A);
+          if ((data.target === 'YES' && isYes) || (data.target === 'NO' && !isYes)) {
+            matches++;
+          }
+        }
+        if (matches === N) validAs.push(A);
+      }
+
+      let expectedAns = '';
+      if (data.questionType === 'count') expectedAns = String(validAs.length);
+      else if (data.questionType === 'max') expectedAns = String(Math.max(...validAs));
+      else expectedAns = String(Math.min(...validAs));
+
+      expect(String(data.correctAnswer)).toBe(expectedAns);
+    }
+
+    const negShare = negTasks / 600;
+    expect(negShare).toBeGreaterThanOrEqual(0.7);
+    expect(negShare).toBeLessThanOrEqual(0.9);
+  });
+});
