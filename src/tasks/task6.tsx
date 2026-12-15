@@ -68,30 +68,51 @@ export function formatConditionIndex(model: ProgramModel): string {
   return `(${c1}) ${op} (${c2})`;
 }
 
+export function pluralTimes(n: number): string {
+  const absN = Math.abs(Math.trunc(n));
+  const mod100 = absN % 100;
+  const mod10 = absN % 10;
+  if (mod100 >= 11 && mod100 <= 14) return 'раз';
+  if (mod10 >= 2 && mod10 <= 4) return 'раза';
+  return 'раз';
+}
+
 export function formatClause(clause: Clause, lang: Language = 'Python'): string {
   const varStr = clause.variable;
   let lhs: string = varStr;
   if (clause.arith) {
-    let arithOpStr = '';
-    if (clause.arith.op === '%') {
-      if (lang === 'Паскаль' || lang === 'Алгоритмический' || lang === 'Бейсик') {
-        arithOpStr = 'mod';
-      } else {
-        arithOpStr = '%';
+    if (lang === 'Алгоритмический') {
+      const funcName = clause.arith.op === '%' ? 'mod' : 'div';
+      const operandStr = typeof clause.arith.operand === 'number' ? String(clause.arith.operand) : clause.arith.operand;
+      lhs = `${funcName}(${varStr}, ${operandStr})`;
+    } else {
+      let arithOpStr = '';
+      if (clause.arith.op === '%') {
+        if (lang === 'Паскаль') {
+          arithOpStr = 'mod';
+        } else if (lang === 'Бейсик') {
+          arithOpStr = 'MOD';
+        } else {
+          arithOpStr = '%';
+        }
+      } else if (clause.arith.op === '//') {
+        if (lang === 'Паскаль') {
+          arithOpStr = 'div';
+        } else if (lang === 'Бейсик') {
+          arithOpStr = '\\';
+        } else if (lang === 'С++') {
+          arithOpStr = '/';
+        } else {
+          arithOpStr = '//';
+        }
       }
-    } else if (clause.arith.op === '//') {
-      if (lang === 'Паскаль' || lang === 'Алгоритмический') {
-        arithOpStr = 'div';
-      } else if (lang === 'Бейсик') {
-        arithOpStr = '\\';
-      } else if (lang === 'С++') {
-        arithOpStr = '/';
+      const operandStr = typeof clause.arith.operand === 'number' ? String(clause.arith.operand) : clause.arith.operand;
+      if (lang === 'С++') {
+        lhs = `${varStr} ${arithOpStr} ${operandStr}`;
       } else {
-        arithOpStr = '//';
+        lhs = `(${varStr} ${arithOpStr} ${operandStr})`;
       }
     }
-    const operandStr = typeof clause.arith.operand === 'number' ? String(clause.arith.operand) : clause.arith.operand;
-    lhs = `(${varStr} ${arithOpStr} ${operandStr})`;
   }
 
   let opStr: string = clause.op;
@@ -107,10 +128,6 @@ export function formatClause(clause: Clause, lang: Language = 'Python'): string 
     } else {
       opStr = '<>';
     }
-  } else if (clause.op === '>=') {
-    opStr = lang === 'Алгоритмический' ? '≥' : '>=';
-  } else if (clause.op === '<=') {
-    opStr = lang === 'Алгоритмический' ? '≤' : '<=';
   }
 
   const valStr = typeof clause.value === 'number' ? String(clause.value) : String(clause.value);
@@ -136,7 +153,7 @@ export function formatCondition(model: ProgramModel, lang: Language): string {
     }
     case 'Алгоритмический': {
       const op = model.logicalOp === 'or' ? 'или' : 'и';
-      return `(${c1}) ${op} (${c2})`;
+      return `${c1} ${op} ${c2}`;
     }
     case 'Бейсик': {
       const op = model.logicalOp === 'or' ? 'OR' : 'AND';
@@ -144,7 +161,7 @@ export function formatCondition(model: ProgramModel, lang: Language): string {
     }
     case 'С++': {
       const op = model.logicalOp === 'or' ? '||' : '&&';
-      return `((${c1}) ${op} (${c2}))`;
+      return `${c1} ${op} ${c2}`;
     }
   }
 }
@@ -177,11 +194,11 @@ end.`;
       return `алг
 нач
   цел s, t${effectiveHasA ? ', A' : ''}
-  ввод s, t${effectiveHasA ? ', A' : ''}
-  если ${cond} то
-    вывод "YES"
-  иначе
-    вывод "NO"
+  ввод s
+  ввод t${effectiveHasA ? '\n  ввод A' : ''}
+  если ${cond}
+    то вывод "YES"
+    иначе вывод "NO"
   все
 кон`;
 
@@ -201,8 +218,9 @@ using namespace std;
 
 int main() {
     int s, t${effectiveHasA ? ', A' : ''};
-    cin >> s >> t${effectiveHasA ? ' >> A' : ''};
-    if ${cond}
+    cin >> s;
+    cin >> t;${effectiveHasA ? '\n    cin >> A;' : ''}
+    if (${cond})
         cout << "YES";
     else
         cout << "NO";
@@ -251,6 +269,44 @@ export function evalModel(model: ProgramModel, s: number, t: number, A: number):
   const res2 = evalClause(model.clause2, s, t, A);
   if (model.logicalOp === 'or') return res1 || res2;
   return res1 && res2;
+}
+
+export function classifyPairsByA(
+  model: ProgramModel,
+  pairs: [number, number][],
+  target: 'YES' | 'NO'
+): { alwaysMatches: string[]; neverMatches: string[]; dependsOnA: string[] } {
+  const alwaysMatches: string[] = [];
+  const neverMatches: string[] = [];
+  const dependsOnA: string[] = [];
+
+  for (let i = 0; i < pairs.length; i++) {
+    const [s, t] = pairs[i];
+    let hasMatch = false;
+    let hasNoMatch = false;
+
+    for (let A = -200; A <= 200; A++) {
+      const res = evalModel(model, s, t, A);
+      const isTarget = target === 'YES' ? res : !res;
+      if (isTarget) {
+        hasMatch = true;
+      } else {
+        hasNoMatch = true;
+      }
+      if (hasMatch && hasNoMatch) break;
+    }
+
+    const label = `(${s}, ${t})`;
+    if (hasMatch && !hasNoMatch) {
+      alwaysMatches.push(label);
+    } else if (!hasMatch && hasNoMatch) {
+      neverMatches.push(label);
+    } else {
+      dependsOnA.push(label);
+    }
+  }
+
+  return { alwaysMatches, neverMatches, dependsOnA };
 }
 
 function getArithDescription(clause: Clause): string {
@@ -492,7 +548,7 @@ const generateLevel1 = (rng: RNG) => {
     );
   }
 
-  breakdownLines.push(`\nВсего выведено "${target}": ${correctAnswer} раз(а).`);
+  breakdownLines.push(`\nВсего выведено "${target}": ${correctAnswer} ${pluralTimes(targetCount)}.`);
 
   const condIndex = formatConditionIndex(model);
   const ifCond = target === 'YES' ? condIndex : `not (${condIndex})`;
@@ -649,11 +705,11 @@ const generateLevel2 = (rng: RNG) => {
 
   let questionTypeName = '';
   if (questionType === 'count') {
-    questionTypeName = `Укажите количество целых значений A, при которых программа выведет "${target}" ровно ${N} раз(а).`;
+    questionTypeName = `Укажите количество целых значений A, при которых программа выведет "${target}" ровно ${N} ${pluralTimes(N)}.`;
   } else if (questionType === 'max') {
-    questionTypeName = `Укажите наибольшее целое значение A, при котором программа выведет "${target}" ровно ${N} раз(а).`;
+    questionTypeName = `Укажите наибольшее целое значение A, при котором программа выведет "${target}" ровно ${N} ${pluralTimes(N)}.`;
   } else {
-    questionTypeName = `Укажите наименьшее целое значение A, при котором программа выведет "${target}" ровно ${N} раз(а).`;
+    questionTypeName = `Укажите наименьшее целое значение A, при котором программа выведет "${target}" ровно ${N} ${pluralTimes(N)}.`;
   }
 
   const statementIntro = 'Ниже на пяти языках программирования записан один и тот же алгоритм:';
@@ -662,32 +718,13 @@ const generateLevel2 = (rng: RNG) => {
   const shortHint = `Определите, какие из 9 пар дают результат "${target}" независимо от значения A, а для остальных пар найдите условие на A. Подберите параметр A так, чтобы получилось ровно ${N} совпадений.`;
 
   const pythonCond = formatCondition(model, 'Python');
-  
-  const alwaysMatches: string[] = [];
-  const neverMatches: string[] = [];
-  const dependsOnA: string[] = [];
 
-  for (let i = 0; i < pairs.length; i++) {
-    const [s, t] = pairs[i];
-    
-    const resLow = evalModel(model, s, t, -1000);
-    const resHigh = evalModel(model, s, t, 1000);
-    const targetLow = target === 'YES' ? resLow : !resLow;
-    const targetHigh = target === 'YES' ? resHigh : !resHigh;
-
-    if (targetLow && targetHigh) {
-      alwaysMatches.push(`(${s}, ${t})`);
-    } else if (!targetLow && !targetHigh) {
-      neverMatches.push(`(${s}, ${t})`);
-    } else {
-      dependsOnA.push(`(${s}, ${t})`);
-    }
-  }
+  const { alwaysMatches, neverMatches, dependsOnA } = classifyPairsByA(model, pairs, target);
 
   const explanationLines: string[] = [];
   explanationLines.push(`ПОЛНЫЙ ПОШАГОВЫЙ РАЗБОР:\n`);
   explanationLines.push(`Условие программы (Python): ${pythonCond}`);
-  explanationLines.push(`Целевой результат: ровно ${N} раз(а) выводится "${target}".\n`);
+  explanationLines.push(`Целевой результат: ровно ${N} ${pluralTimes(N)} выводится "${target}".\n`);
 
   explanationLines.push(`1) Анализ 9 пар чисел:`);
   explanationLines.push(`   - Пары, которые ВСЕГДА выводят "${target}" (независимо от A): ${alwaysMatches.length > 0 ? alwaysMatches.join(', ') : 'нет'}`);
@@ -946,11 +983,11 @@ const generateLevel3 = (rng: RNG) => {
 
   let questionTypeName = '';
   if (questionType === 'count') {
-    questionTypeName = `Укажите количество целых значений A, при которых программа выведет "${target}" ровно ${N} раз(а).`;
+    questionTypeName = `Укажите количество целых значений A, при которых программа выведет "${target}" ровно ${N} ${pluralTimes(N)}.`;
   } else if (questionType === 'max') {
-    questionTypeName = `Укажите наибольшее целое значение A, при котором программа выведет "${target}" ровно ${N} раз(а).`;
+    questionTypeName = `Укажите наибольшее целое значение A, при котором программа выведет "${target}" ровно ${N} ${pluralTimes(N)}.`;
   } else {
-    questionTypeName = `Укажите наименьшее целое значение A, при котором программа выведет "${target}" ровно ${N} раз(а).`;
+    questionTypeName = `Укажите наименьшее целое значение A, при котором программа выведет "${target}" ровно ${N} ${pluralTimes(N)}.`;
   }
 
   const statementIntro = 'Ниже на пяти языках программирования записан один и тот же алгоритм:';
@@ -960,30 +997,12 @@ const generateLevel3 = (rng: RNG) => {
 
   const pythonCond = formatCondition(model, 'Python');
 
-  const alwaysMatches: string[] = [];
-  const neverMatches: string[] = [];
-  const dependsOnA: string[] = [];
-
-  for (let i = 0; i < pairs.length; i++) {
-    const [s, t] = pairs[i];
-    const resLow = evalModel(model, s, t, -1000);
-    const resHigh = evalModel(model, s, t, 1000);
-    const targetLow = target === 'YES' ? resLow : !resLow;
-    const targetHigh = target === 'YES' ? resHigh : !resHigh;
-
-    if (targetLow && targetHigh) {
-      alwaysMatches.push(`(${s}, ${t})`);
-    } else if (!targetLow && !targetHigh) {
-      neverMatches.push(`(${s}, ${t})`);
-    } else {
-      dependsOnA.push(`(${s}, ${t})`);
-    }
-  }
+  const { alwaysMatches, neverMatches, dependsOnA } = classifyPairsByA(model, pairs, target);
 
   const explanationLines: string[] = [];
   explanationLines.push(`ПОЛНЫЙ ПОШАГОВЫЙ РАЗБОР:\n`);
   explanationLines.push(`Условие программы (Python): ${pythonCond}`);
-  explanationLines.push(`Целевой результат: ровно ${N} раз(а) выводится "${target}".\n`);
+  explanationLines.push(`Целевой результат: ровно ${N} ${pluralTimes(N)} выводится "${target}".\n`);
 
   explanationLines.push(`1) Пояснение к условным операторам:`);
   if (model.clause1.arith) {
