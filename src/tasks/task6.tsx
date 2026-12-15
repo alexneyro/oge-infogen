@@ -800,16 +800,32 @@ const generateLevel2 = (rng: RNG) => {
   while (attempts < 300) {
     attempts++;
 
+    const useConstArith = rng.next() < 0.20;
     const aInSecondClause = rng.next() < 0.7;
     const constVar = aInSecondClause ? 's' : 't';
     const aVar = aInSecondClause ? 't' : 's';
 
-    const opConst = rng.pick(ops);
-    const opA = rng.pick(ops);
-    const valConst = rng.int(4, 15); // 4..15
-    const logOp = rng.pick(logicalOps);
+    let clauseConst: Clause;
+    if (useConstArith) {
+      const arithOp: '%' | '//' = rng.next() < 0.5 ? '%' : '//';
+      const k = rng.pick([2, 3, 4, 5]);
+      if (arithOp === '%') {
+        const op: ComparisonOp = rng.next() < 0.7 ? '==' : '!=';
+        const val = rng.next() < 0.5 ? 0 : rng.int(0, k - 1);
+        clauseConst = { variable: constVar, arith: { op: '%', operand: k }, op, value: val };
+      } else {
+        const op = rng.pick(ops);
+        const val = rng.int(1, 8);
+        clauseConst = { variable: constVar, arith: { op: '//', operand: k }, op, value: val };
+      }
+    } else {
+      const opConst = rng.pick(ops);
+      const valConst = rng.int(4, 15); // 4..15
+      clauseConst = { variable: constVar, op: opConst, value: valConst };
+    }
 
-    const clauseConst: Clause = { variable: constVar, op: opConst, value: valConst };
+    const opA = rng.pick(ops);
+    const logOp = rng.pick(logicalOps);
     const clauseA: Clause = { variable: aVar, op: opA, value: 'A' };
 
     model = aInSecondClause
@@ -845,7 +861,17 @@ const generateLevel2 = (rng: RNG) => {
       for (let i = 0; i < 9; i++) {
         let s: number;
         let t: number;
-        if (useNegatives) {
+        if (hasArith) {
+          const otherVal = useNegatives ? rng.int(-10, 15) : rng.int(1, 22);
+          const constVal = rng.int(0, 20);
+          if (constVar === 's') {
+            s = constVal;
+            t = otherVal;
+          } else {
+            s = otherVal;
+            t = constVal;
+          }
+        } else if (useNegatives) {
           s = rng.int(-10, 15);
           t = rng.int(-10, 15);
         } else {
@@ -944,6 +970,18 @@ const generateLevel2 = (rng: RNG) => {
   explanationLines.push(`Целевой результат: ровно ${N} ${pluralTimes(N)} выводится "${target}".\n`);
   if (model.negate || model.clause1.negate || model.clause2?.negate) {
     explanationLines.push(`Пояснение: НЕ (…) меняет результат условия на противоположный: если условие в скобках истинно, то после НЕ оно ложно, и наоборот.\n`);
+  }
+  if (model.clause1.arith || model.clause2?.arith) {
+    explanationLines.push(`Пояснение к условным операторам:`);
+    if (model.clause1.arith) {
+      const desc = getArithDescription(model.clause1);
+      if (desc) explanationLines.push(`   - ${desc}`);
+    }
+    if (model.clause2?.arith) {
+      const desc = getArithDescription(model.clause2);
+      if (desc) explanationLines.push(`   - ${desc}`);
+    }
+    explanationLines.push(``);
   }
 
   explanationLines.push(`1) Анализ 9 пар чисел:`);

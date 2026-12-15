@@ -352,11 +352,38 @@ describe('task6 stage B2 Level 2 numbers', () => {
       const hasNeg = pairs.some(([s, t]) => s < 0 || t < 0);
       if (hasNeg) negTasks++;
 
-      const inNegRange = pairs.every(([s, t]) => s >= -10 && s <= 15 && t >= -10 && t <= 15);
-      const inPosRange = pairs.every(([s, t]) => s >= 1 && s <= 22 && t >= 1 && t <= 22);
-      expect(inNegRange || inPosRange).toBe(true);
-      if (hasNeg) {
-        expect(inNegRange).toBe(true);
+      const arithClause = data.model.clause1.arith
+        ? data.model.clause1
+        : data.model.clause2?.arith
+          ? data.model.clause2
+          : null;
+
+      if (arithClause) {
+        const arithIsS = arithClause.variable === 's';
+        const inConstRange = pairs.every(([s, t]) => {
+          const cv = arithIsS ? s : t;
+          return cv >= 0 && cv <= 20;
+        });
+        const inNegOther = pairs.every(([s, t]) => {
+          const ov = arithIsS ? t : s;
+          return ov >= -10 && ov <= 15;
+        });
+        const inPosOther = pairs.every(([s, t]) => {
+          const ov = arithIsS ? t : s;
+          return ov >= 1 && ov <= 22;
+        });
+        expect(inConstRange).toBe(true);
+        expect(inNegOther || inPosOther).toBe(true);
+        if (hasNeg) {
+          expect(inNegOther).toBe(true);
+        }
+      } else {
+        const inNegRange = pairs.every(([s, t]) => s >= -10 && s <= 15 && t >= -10 && t <= 15);
+        const inPosRange = pairs.every(([s, t]) => s >= 1 && s <= 22 && t >= 1 && t <= 22);
+        expect(inNegRange || inPosRange).toBe(true);
+        if (hasNeg) {
+          expect(inNegRange).toBe(true);
+        }
       }
 
       const validAs: number[] = [];
@@ -600,3 +627,103 @@ describe('task6 stage B4 negate in generators', () => {
     expect(l2NegShare).toBeLessThanOrEqual(0.35);
   });
 });
+
+describe('task6 stage B5 arithmetic in Level 2', () => {
+  it('generates arithmetic on non-A clause in 12%..30% of L2 tasks with non-negative constVar, no negate, and exact brute-force answers over 300 seeds', () => {
+    const evalClauseIndep = (c: Clause, s: number, t: number, A: number): boolean => {
+      let lhs = c.variable === 's' ? s : t;
+      if (c.arith) {
+        const m =
+          typeof c.arith.operand === 'number'
+            ? c.arith.operand
+            : c.arith.operand === 's'
+              ? s
+              : t;
+        if (m === 0) return false;
+        lhs = c.arith.op === '%' ? ((lhs % m) + m) % m : Math.floor(lhs / m);
+      }
+      const rhs =
+        typeof c.value === 'number'
+          ? c.value
+          : c.value === 'A'
+            ? A
+            : c.value === 's'
+              ? s
+              : t;
+      let res = false;
+      if (c.op === '>') res = lhs > rhs;
+      else if (c.op === '<') res = lhs < rhs;
+      else if (c.op === '>=') res = lhs >= rhs;
+      else if (c.op === '<=') res = lhs <= rhs;
+      else if (c.op === '==') res = lhs === rhs;
+      else res = lhs !== rhs;
+      return c.negate ? !res : res;
+    };
+
+    const evalModelIndep = (m: ProgramModel, s: number, t: number, A: number): boolean => {
+      const r1 = evalClauseIndep(m.clause1, s, t, A);
+      let r = r1;
+      if (m.clause2 && m.logicalOp) {
+        const r2 = evalClauseIndep(m.clause2, s, t, A);
+        r = m.logicalOp === 'or' ? r1 || r2 : r1 && r2;
+      }
+      return m.negate ? !r : r;
+    };
+
+    let arithCount = 0;
+    for (let i = 0; i < 300; i++) {
+      const data = task6.generate(2, makeRng(hashSeed(`t6-b5-${i}`)));
+      const m: ProgramModel = data.model;
+      const c1Arith = Boolean(m.clause1.arith);
+      const c2Arith = Boolean(m.clause2?.arith);
+      expect(c1Arith && c2Arith).toBe(false);
+
+      const arithClause = m.clause1.arith ? m.clause1 : m.clause2?.arith ? m.clause2 : null;
+      if (arithClause) {
+        arithCount++;
+        expect(arithClause.value).not.toBe('A');
+        expect(typeof arithClause.arith!.operand).toBe('number');
+        if (m.clause1.value === 'A') expect(m.clause1.arith).toBeUndefined();
+        if (m.clause2?.value === 'A') expect(m.clause2.arith).toBeUndefined();
+
+        expect(m.negate).toBeFalsy();
+        expect(m.clause1.negate).toBeFalsy();
+        expect(m.clause2?.negate).toBeFalsy();
+
+        const isS = arithClause.variable === 's';
+        for (const [s, t] of data.pairs) {
+          const val = isS ? s : t;
+          expect(val).toBeGreaterThanOrEqual(0);
+          expect(val).toBeLessThanOrEqual(20);
+        }
+
+        expect(data.hint).toContain('Пояснение к условным операторам:');
+      }
+
+      const validAs: number[] = [];
+      for (let A = -200; A <= 200; A++) {
+        let matches = 0;
+        for (const [s, t] of data.pairs) {
+          const isYes = evalModelIndep(m, s, t, A);
+          if ((data.target === 'YES' && isYes) || (data.target === 'NO' && !isYes)) {
+            matches++;
+          }
+        }
+        if (matches === data.N) validAs.push(A);
+      }
+
+      const expectedAns =
+        data.questionType === 'count'
+          ? String(validAs.length)
+          : data.questionType === 'max'
+            ? String(Math.max(...validAs))
+            : String(Math.min(...validAs));
+      expect(String(data.correctAnswer)).toBe(expectedAns);
+    }
+
+    const arithShare = arithCount / 300;
+    expect(arithShare).toBeGreaterThanOrEqual(0.12);
+    expect(arithShare).toBeLessThanOrEqual(0.30);
+  });
+});
+
