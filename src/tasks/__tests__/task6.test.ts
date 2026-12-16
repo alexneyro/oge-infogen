@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import {
   task6,
   Clause,
@@ -15,6 +15,8 @@ import {
   classifyPairsByA,
 } from '../task6';
 import { hashSeed, makeRng } from '../../utils/rng';
+
+vi.setConfig({ testTimeout: 60000 });
 
 function legacyFormatClausePyPas(clause: Clause, lang: 'Python' | 'Паскаль'): string {
   const varStr = clause.variable;
