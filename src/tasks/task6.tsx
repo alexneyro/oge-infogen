@@ -27,6 +27,7 @@ export interface Clause {
   };
   op: ComparisonOp;
   value: number | 'A' | 's' | 't';
+  mul?: { k: 2 | 3 };
   negate?: boolean;
 }
 
@@ -50,7 +51,10 @@ export function formatClauseIndex(clause: Clause): string {
     lhs = `(${varStr} ${clause.arith.op} ${operandStr})`;
   }
   let valStr: string;
-  if (typeof clause.value === 'number') {
+  if (clause.mul) {
+    const otherVarIndex = clause.variable === 's' ? 'i[1]' : 'i[0]';
+    valStr = `${clause.mul.k} * ${otherVarIndex}`;
+  } else if (typeof clause.value === 'number') {
     valStr = String(clause.value);
   } else if (clause.value === 'A') {
     valStr = 'A';
@@ -144,7 +148,11 @@ export function formatClause(clause: Clause, lang: Language = 'Python'): string 
     }
   }
 
-  const valStr = typeof clause.value === 'number' ? String(clause.value) : String(clause.value);
+  const valStr = clause.mul
+    ? `${clause.mul.k} * ${clause.variable === 's' ? 't' : 's'}`
+    : typeof clause.value === 'number'
+      ? String(clause.value)
+      : String(clause.value);
 
   const expr = `${lhs} ${opStr} ${valStr}`;
   if (clause.negate) {
@@ -296,7 +304,10 @@ export function evalClause(clause: Clause, s: number, t: number, A: number): boo
     }
   }
   let target: number;
-  if (typeof clause.value === 'number') {
+  if (clause.mul) {
+    const otherVal = clause.variable === 's' ? t : s;
+    target = clause.mul.k * otherVal;
+  } else if (typeof clause.value === 'number') {
     target = clause.value;
   } else if (clause.value === 'A') {
     target = A;
@@ -394,6 +405,12 @@ function getArithDescription(clause: Clause): string {
     return `"${v} // ${k}" — результат целочисленного деления числа ${v} на ${k}`;
   }
   return '';
+}
+
+function getMulDescription(clause: Clause): string {
+  if (!clause.mul) return '';
+  const otherVar = clause.variable === 's' ? 't' : 's';
+  return `${clause.mul.k} * ${otherVar} — это число ${otherVar}, умноженное на ${clause.mul.k}`;
 }
 
 const makeSimpleClauseL1 = (varName: 's' | 't', rng: RNG): Clause => {
@@ -1131,6 +1148,21 @@ const generateLevel3 = (rng: RNG) => {
       ? { clause1: clauseConst, clause2: clauseA, logicalOp: logOp }
       : { clause1: clauseA, clause2: clauseConst, logicalOp: logOp };
 
+    if (rng.next() < 0.15) {
+      const mulOps: ComparisonOp[] = ['>', '<', '>=', '<='];
+      const mulClause: Clause = {
+        variable: constVar,
+        op: rng.pick(mulOps),
+        value: aVar,
+        mul: { k: rng.pick([2, 3]) },
+      };
+      if (aInSecondClause) {
+        model.clause1 = mulClause;
+      } else {
+        model.clause2 = mulClause;
+      }
+    }
+
     if (rng.next() < 0.35) {
       const negRoll = rng.next();
       if (negRoll < 0.35) {
@@ -1149,14 +1181,16 @@ const generateLevel3 = (rng: RNG) => {
       }
     }
 
-    const hasArith = Boolean(clauseConst.arith || clauseA.arith);
-    const useNegatives = !hasArith && (rng.next() < 0.45);
-    const freeVar: 's' | 't' | null =
-      constHasArith !== aHasArith ? (constHasArith ? aVar : constVar) : null;
-    const freeVarUseNegatives = freeVar !== null && rng.next() < 0.75;
+    const sUnderArith =
+      (model.clause1.variable === 's' && Boolean(model.clause1.arith)) ||
+      (Boolean(model.clause2) && model.clause2!.variable === 's' && Boolean(model.clause2!.arith));
+    const tUnderArith =
+      (model.clause1.variable === 't' && Boolean(model.clause1.arith)) ||
+      (Boolean(model.clause2) && model.clause2!.variable === 't' && Boolean(model.clause2!.arith));
+    const freeVarUseNegatives = (!sUnderArith || !tUnderArith) && rng.next() < 0.75;
 
-    const sIsDivisor = (clauseConst.arith?.operand === 's') || (clauseA.arith?.operand === 's');
-    const tIsDivisor = (clauseConst.arith?.operand === 't') || (clauseA.arith?.operand === 't');
+    const sIsDivisor = (model.clause1.arith?.operand === 's') || (model.clause2?.arith?.operand === 's');
+    const tIsDivisor = (model.clause1.arith?.operand === 't') || (model.clause2?.arith?.operand === 't');
 
     target = rng.next() < 0.5 ? 'YES' : 'NO';
     questionType = rng.pick(questionTypes);
@@ -1173,30 +1207,20 @@ const generateLevel3 = (rng: RNG) => {
       for (let i = 0; i < 9; i++) {
         let s: number;
         let t: number;
-        if (!hasArith) {
-          if (useNegatives) {
-            s = rng.int(-10, 15);
-            t = rng.int(-10, 15);
-          } else {
-            s = rng.int(1, 22);
-            t = rng.int(1, 22);
-          }
+        if (sIsDivisor) {
+          s = rng.int(1, 15);
+        } else if (!sUnderArith && freeVarUseNegatives) {
+          s = rng.int(-10, 15);
         } else {
-          if (sIsDivisor) {
-            s = rng.int(1, 15);
-          } else if (freeVarUseNegatives && freeVar === 's') {
-            s = rng.int(-10, 15);
-          } else {
-            s = rng.int(0, 20);
-          }
+          s = rng.int(0, 20);
+        }
 
-          if (tIsDivisor) {
-            t = rng.int(1, 15);
-          } else if (freeVarUseNegatives && freeVar === 't') {
-            t = rng.int(-10, 15);
-          } else {
-            t = rng.int(0, 20);
-          }
+        if (tIsDivisor) {
+          t = rng.int(1, 15);
+        } else if (!tUnderArith && freeVarUseNegatives) {
+          t = rng.int(-10, 15);
+        } else {
+          t = rng.int(0, 20);
         }
         pairs.push([s, t]);
       }
@@ -1299,8 +1323,16 @@ const generateLevel3 = (rng: RNG) => {
     const desc = getArithDescription(model.clause1);
     if (desc) explanationLines.push(`   - ${desc}`);
   }
+  if (model.clause1.mul) {
+    const desc = getMulDescription(model.clause1);
+    if (desc) explanationLines.push(`   - ${desc}`);
+  }
   if (model.clause2 && model.clause2.arith) {
     const desc = getArithDescription(model.clause2);
+    if (desc) explanationLines.push(`   - ${desc}`);
+  }
+  if (model.clause2 && model.clause2.mul) {
+    const desc = getMulDescription(model.clause2);
     if (desc) explanationLines.push(`   - ${desc}`);
   }
   explanationLines.push(``);
@@ -1309,6 +1341,24 @@ const generateLevel3 = (rng: RNG) => {
   explanationLines.push(`   - Пары, которые ВСЕГДА выводят "${target}" (независимо от A): ${alwaysMatches.length > 0 ? alwaysMatches.join(', ') : 'нет'}`);
   explanationLines.push(`   - Пары, которые НИКОГДА не выводят "${target}": ${neverMatches.length > 0 ? neverMatches.join(', ') : 'нет'}`);
   explanationLines.push(`   - Пары, вывод которых зависит от значения A: ${dependsOnA.length > 0 ? dependsOnA.join(', ') : 'нет'}\n`);
+  const mulClauseForExplain = model.clause1.mul ? model.clause1 : (model.clause2?.mul ? model.clause2 : null);
+  if (mulClauseForExplain && mulClauseForExplain.mul) {
+    const k = mulClauseForExplain.mul.k;
+    explanationLines.push(`   Проверка условия с умножением для 9 пар:`);
+    for (const [s, t] of pairs) {
+      const lhsVal = mulClauseForExplain.variable === 's' ? s : t;
+      const rhsInput = mulClauseForExplain.variable === 's' ? t : s;
+      const rhsInputStr = rhsInput < 0 ? `(${rhsInput})` : String(rhsInput);
+      const prod = k * rhsInput;
+      const rawRes = evalClause({ ...mulClauseForExplain, negate: false }, s, t, 0);
+      let status = rawRes ? 'истина' : 'ложь';
+      if (mulClauseForExplain.negate) {
+        status = `${status} → после НЕ: ${!rawRes ? 'истина' : 'ложь'}`;
+      }
+      explanationLines.push(`   - (${s}, ${t}): ${lhsVal} ${mulClauseForExplain.op} ${k} * ${rhsInputStr} → ${lhsVal} ${mulClauseForExplain.op} ${prod} → ${status}`);
+    }
+    explanationLines.push(``);
+  }
 
   explanationLines.push(`3) Поиск подходящих значений A:`);
   explanationLines.push(`   Проверив диапазон возможных значений A, находим все целые A, при которых ровно ${N} пар дают результат "${target}".`);

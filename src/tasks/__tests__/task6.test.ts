@@ -162,7 +162,13 @@ describe('task6 stage A formatting, pluralTimes & classifyPairsByA', () => {
     for (let i = 0; i < 150; i++) {
       const level = ((i % 3) + 1) as 1 | 2 | 3;
       const data = task6.generate(level, makeRng(hashSeed(`t6-pypas-${i}`)));
-      if (data.model.negate || data.model.clause1.negate || data.model.clause2?.negate) {
+      if (
+        data.model.negate ||
+        data.model.clause1.negate ||
+        data.model.clause2?.negate ||
+        data.model.clause1.mul ||
+        data.model.clause2?.mul
+      ) {
         continue;
       }
       compared++;
@@ -747,8 +753,9 @@ describe('task6 stage B6a negate in Level 3', () => {
         if (m === 0) return false;
         lhs = c.arith.op === '%' ? ((lhs % m) + m) % m : Math.floor(lhs / m);
       }
-      const rhs =
-        typeof c.value === 'number'
+      const rhs = c.mul
+        ? c.mul.k * (c.variable === 's' ? t : s)
+        : typeof c.value === 'number'
           ? c.value
           : c.value === 'A'
             ? A
@@ -844,8 +851,9 @@ describe('task6 stage B6b negative numbers in Level 3', () => {
         if (m === 0) return false;
         lhs = c.arith.op === '%' ? ((lhs % m) + m) % m : Math.floor(lhs / m);
       }
-      const rhs =
-        typeof c.value === 'number'
+      const rhs = c.mul
+        ? c.mul.k * (c.variable === 's' ? t : s)
+        : typeof c.value === 'number'
           ? c.value
           : c.value === 'A'
             ? A
@@ -949,8 +957,9 @@ describe('task6 stage B6c wide answer sets in Level 3', () => {
         if (m === 0) return false;
         lhs = c.arith.op === '%' ? ((lhs % m) + m) % m : Math.floor(lhs / m);
       }
-      const rhs =
-        typeof c.value === 'number'
+      const rhs = c.mul
+        ? c.mul.k * (c.variable === 's' ? t : s)
+        : typeof c.value === 'number'
           ? c.value
           : c.value === 'A'
             ? A
@@ -1027,6 +1036,115 @@ describe('task6 stage B6c wide answer sets in Level 3', () => {
   });
 });
 
+describe('task6 stage B7 multiplication in Level 3', () => {
+  it('generates mul clauses in 8%..25% of L3 tasks, evaluates and formats 5 languages properly, explains mul, and matches brute force over 80 seeds', () => {
+    const evalClauseIndep = (c: Clause, s: number, t: number, A: number): boolean => {
+      let lhs = c.variable === 's' ? s : t;
+      if (c.arith) {
+        const m =
+          typeof c.arith.operand === 'number'
+            ? c.arith.operand
+            : c.arith.operand === 's'
+              ? s
+              : t;
+        if (m === 0) return false;
+        lhs = c.arith.op === '%' ? ((lhs % m) + m) % m : Math.floor(lhs / m);
+      }
+      const rhs = c.mul
+        ? c.mul.k * (c.variable === 's' ? t : s)
+        : typeof c.value === 'number'
+          ? c.value
+          : c.value === 'A'
+            ? A
+            : c.value === 's'
+              ? s
+              : t;
+      let res = false;
+      if (c.op === '>') res = lhs > rhs;
+      else if (c.op === '<') res = lhs < rhs;
+      else if (c.op === '>=') res = lhs >= rhs;
+      else if (c.op === '<=') res = lhs <= rhs;
+      else if (c.op === '==') res = lhs === rhs;
+      else res = lhs !== rhs;
+      return c.negate ? !res : res;
+    };
 
+    const evalModelIndep = (m: ProgramModel, s: number, t: number, A: number): boolean => {
+      const r1 = evalClauseIndep(m.clause1, s, t, A);
+      let r = r1;
+      if (m.clause2 && m.logicalOp) {
+        const r2 = evalClauseIndep(m.clause2, s, t, A);
+        r = m.logicalOp === 'or' ? r1 || r2 : r1 && r2;
+      }
+      return m.negate ? !r : r;
+    };
 
+    let mulTasks = 0;
+    for (let i = 0; i < 80; i++) {
+      const data = task6.generate(3, makeRng(hashSeed(`t6-b7-${i}`)));
+      const m: ProgramModel = data.model;
+      const mulClauses = [m.clause1, m.clause2].filter((c): c is Clause => Boolean(c?.mul));
+
+      if (mulClauses.length > 0) {
+        mulTasks++;
+        for (const c of mulClauses) {
+          const otherVar = c.variable === 's' ? 't' : 's';
+          const k = c.mul!.k;
+          expect(k === 2 || k === 3).toBe(true);
+          expect(['>', '<', '>=', '<=']).toContain(c.op);
+          expect(c.arith).toBeUndefined();
+
+          for (const [s, t] of data.pairs) {
+            const lhs = c.variable === 's' ? s : t;
+            const rhs = k * (c.variable === 's' ? t : s);
+            const raw =
+              c.op === '>'
+                ? lhs > rhs
+                : c.op === '<'
+                  ? lhs < rhs
+                  : c.op === '>='
+                    ? lhs >= rhs
+                    : lhs <= rhs;
+            expect(evalClause(c, s, t, 0)).toBe(c.negate ? !raw : raw);
+          }
+
+          const mulExpr = `${k} * ${otherVar}`;
+          const hasA = m.clause1.value === 'A' || m.clause2?.value === 'A';
+          for (const lang of LANGUAGES) {
+            expect(formatCondition(m, lang)).toContain(mulExpr);
+            expect(renderProgram(m, lang, hasA)).toContain(mulExpr);
+          }
+
+          expect(data.hint).toContain(
+            `- ${k} * ${otherVar} — это число ${otherVar}, умноженное на ${k}`
+          );
+        }
+      }
+
+      const validAs: number[] = [];
+      for (let A = -200; A <= 200; A++) {
+        let matches = 0;
+        for (const [s, t] of data.pairs) {
+          const isYes = evalModelIndep(m, s, t, A);
+          if ((data.target === 'YES' && isYes) || (data.target === 'NO' && !isYes)) {
+            matches++;
+          }
+        }
+        if (matches === data.N) validAs.push(A);
+      }
+
+      const expectedAns =
+        data.questionType === 'count'
+          ? String(validAs.length)
+          : data.questionType === 'max'
+            ? String(Math.max(...validAs))
+            : String(Math.min(...validAs));
+      expect(String(data.correctAnswer)).toBe(expectedAns);
+    }
+
+    const mulShare = mulTasks / 80;
+    expect(mulShare).toBeGreaterThanOrEqual(0.08);
+    expect(mulShare).toBeLessThanOrEqual(0.25);
+  });
+});
 
