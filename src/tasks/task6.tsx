@@ -1069,6 +1069,8 @@ print(result)`;
   };
 };
 
+const L3_WIDE_PROB = 0.75;
+
 const generateLevel3 = (rng: RNG) => {
   const ops: ComparisonOp[] = ['>', '<', '>=', '<=', '==', '!='];
   const logicalOps: LogicalOp[] = ['or', 'and'];
@@ -1159,6 +1161,7 @@ const generateLevel3 = (rng: RNG) => {
     target = rng.next() < 0.5 ? 'YES' : 'NO';
     questionType = rng.pick(questionTypes);
     N = rng.int(2, 7); // 2..7
+    const requireWide = rng.next() < L3_WIDE_PROB;
 
     let pairAttempts = 0;
     let validModelPairsFound = false;
@@ -1216,6 +1219,8 @@ const generateLevel3 = (rng: RNG) => {
 
       const includesMinBoundary = validAs.includes(-200);
       const includesMaxBoundary = validAs.includes(200);
+
+      if (requireWide && validAs.length < 2) continue;
 
       let currentAns = '';
       let refA: number | null = null;

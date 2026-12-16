@@ -933,5 +933,98 @@ describe('task6 stage B6b negative numbers in Level 3', () => {
   });
 });
 
+describe('task6 stage B6c wide answer sets in Level 3', () => {
+  it('reduces single-value validAs share in count (<=0.40) and max/min (<=0.35), keeps balanced questionTypes (0.25..0.42), and matches brute force over 120 L3 seeds', () => {
+    const evalClauseIndep = (c: Clause, s: number, t: number, A: number): boolean => {
+      let lhs = c.variable === 's' ? s : t;
+      if (c.arith) {
+        const m =
+          typeof c.arith.operand === 'number'
+            ? c.arith.operand
+            : c.arith.operand === 's'
+              ? s
+              : t;
+        if (m === 0) return false;
+        lhs = c.arith.op === '%' ? ((lhs % m) + m) % m : Math.floor(lhs / m);
+      }
+      const rhs =
+        typeof c.value === 'number'
+          ? c.value
+          : c.value === 'A'
+            ? A
+            : c.value === 's'
+              ? s
+              : t;
+      let res = false;
+      if (c.op === '>') res = lhs > rhs;
+      else if (c.op === '<') res = lhs < rhs;
+      else if (c.op === '>=') res = lhs >= rhs;
+      else if (c.op === '<=') res = lhs <= rhs;
+      else if (c.op === '==') res = lhs === rhs;
+      else res = lhs !== rhs;
+      return c.negate ? !res : res;
+    };
+
+    const evalModelIndep = (m: ProgramModel, s: number, t: number, A: number): boolean => {
+      const r1 = evalClauseIndep(m.clause1, s, t, A);
+      let r = r1;
+      if (m.clause2 && m.logicalOp) {
+        const r2 = evalClauseIndep(m.clause2, s, t, A);
+        r = m.logicalOp === 'or' ? r1 || r2 : r1 && r2;
+      }
+      return m.negate ? !r : r;
+    };
+
+    let countTotal = 0;
+    let countLen1 = 0;
+    let mmTotal = 0;
+    let mmLen1 = 0;
+    const qCounts = { count: 0, max: 0, min: 0 };
+
+    for (let i = 0; i < 120; i++) {
+      const data = task6.generate(3, makeRng(hashSeed(`t6-b6c-${i}`)));
+      const qt = data.questionType as 'count' | 'max' | 'min';
+      qCounts[qt]++;
+
+      const validAs: number[] = [];
+      for (let A = -200; A <= 200; A++) {
+        let matches = 0;
+        for (const [s, t] of data.pairs) {
+          const isYes = evalModelIndep(data.model, s, t, A);
+          if ((data.target === 'YES' && isYes) || (data.target === 'NO' && !isYes)) {
+            matches++;
+          }
+        }
+        if (matches === data.N) validAs.push(A);
+      }
+
+      if (qt === 'count') {
+        countTotal++;
+        if (validAs.length === 1) countLen1++;
+      } else {
+        mmTotal++;
+        if (validAs.length === 1) mmLen1++;
+      }
+
+      const expectedAns =
+        qt === 'count'
+          ? String(validAs.length)
+          : qt === 'max'
+            ? String(Math.max(...validAs))
+            : String(Math.min(...validAs));
+      expect(String(data.correctAnswer)).toBe(expectedAns);
+    }
+
+    expect(countLen1 / countTotal).toBeLessThanOrEqual(0.40);
+    expect(mmLen1 / mmTotal).toBeLessThanOrEqual(0.35);
+    for (const qt of ['count', 'max', 'min'] as const) {
+      const share = qCounts[qt] / 120;
+      expect(share).toBeGreaterThanOrEqual(0.25);
+      expect(share).toBeLessThanOrEqual(0.42);
+    }
+  });
+});
+
+
 
 
