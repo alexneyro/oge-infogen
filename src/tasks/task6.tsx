@@ -35,6 +35,10 @@ export interface ProgramModel {
   clause1: Clause;
   clause2?: Clause;
   logicalOp?: LogicalOp;
+  clause3?: Clause;
+  op2?: LogicalOp;
+  shape?: 'flat' | 'left' | 'right';
+  omitParens?: boolean;
   negate?: boolean;
 }
 
@@ -65,15 +69,33 @@ export function formatClauseIndex(clause: Clause): string {
   return clause.negate ? `not (${expr})` : expr;
 }
 
+export const L3_OMIT_PAREN_PROB = 0.5;
+
 export function formatConditionIndex(model: ProgramModel): string {
   const c1 = formatClauseIndex(model.clause1);
   let cond: string;
   if (!model.clause2 || !model.logicalOp) {
     cond = c1;
-  } else {
+  } else if (!model.clause3 || !model.op2) {
     const c2 = formatClauseIndex(model.clause2);
     const op = model.logicalOp === 'or' ? 'or' : 'and';
     cond = `(${c1}) ${op} (${c2})`;
+  } else {
+    const c2 = formatClauseIndex(model.clause2);
+    const c3 = formatClauseIndex(model.clause3);
+    const op1 = model.logicalOp === 'or' ? 'or' : 'and';
+    const op2 = model.op2 === 'or' ? 'or' : 'and';
+    const shape = model.shape ?? (model.logicalOp === model.op2 ? 'flat' : 'left');
+    const keepGroupParens = !model.omitParens;
+    if (shape === 'left') {
+      const grp = keepGroupParens ? `((${c1}) ${op1} (${c2}))` : `(${c1}) ${op1} (${c2})`;
+      cond = `${grp} ${op2} (${c3})`;
+    } else if (shape === 'right') {
+      const grp = keepGroupParens ? `((${c2}) ${op2} (${c3}))` : `(${c2}) ${op2} (${c3})`;
+      cond = `(${c1}) ${op1} ${grp}`;
+    } else {
+      cond = `(${c1}) ${op1} (${c2}) ${op2} (${c3})`;
+    }
   }
   return model.negate ? `not (${cond})` : cond;
 }
@@ -176,7 +198,7 @@ export function formatCondition(model: ProgramModel, lang: Language): string {
   let cond: string;
   if (!model.clause2 || !model.logicalOp) {
     cond = c1;
-  } else {
+  } else if (!model.clause3 || !model.op2) {
     const c2 = formatClause(model.clause2, lang);
 
     switch (lang) {
@@ -206,6 +228,42 @@ export function formatCondition(model: ProgramModel, lang: Language): string {
         break;
       }
     }
+  } else {
+    const c2 = formatClause(model.clause2, lang);
+    const c3 = formatClause(model.clause3, lang);
+    const shape = model.shape ?? (model.logicalOp === model.op2 ? 'flat' : 'left');
+    const langOp = (op: LogicalOp): string => {
+      switch (lang) {
+        case 'Python':
+        case 'Паскаль':
+          return op === 'or' ? 'or' : 'and';
+        case 'Алгоритмический':
+          return op === 'or' ? 'или' : 'и';
+        case 'Бейсик':
+          return op === 'or' ? 'OR' : 'AND';
+        case 'С++':
+          return op === 'or' ? '||' : '&&';
+      }
+    };
+    const op1 = langOp(model.logicalOp);
+    const op2 = langOp(model.op2);
+    const wrapClause = (expr: string) =>
+      lang === 'Python' || lang === 'Паскаль' ? `(${expr})` : expr;
+    const w1 = wrapClause(c1);
+    const w2 = wrapClause(c2);
+    const w3 = wrapClause(c3);
+    // Убираем скобки группы при model.omitParens (только для and внутри or)
+    const keepGroupParens = !model.omitParens;
+
+    if (shape === 'left') {
+      const grp = keepGroupParens ? `(${w1} ${op1} ${w2})` : `${w1} ${op1} ${w2}`;
+      cond = `${grp} ${op2} ${w3}`;
+    } else if (shape === 'right') {
+      const grp = keepGroupParens ? `(${w2} ${op2} ${w3})` : `${w2} ${op2} ${w3}`;
+      cond = `${w1} ${op1} ${grp}`;
+    } else {
+      cond = `${w1} ${op1} ${w2} ${op2} ${w3}`;
+    }
   }
 
   if (model.negate) {
@@ -225,7 +283,11 @@ export function formatCondition(model: ProgramModel, lang: Language): string {
 }
 
 export function renderProgram(model: ProgramModel, lang: Language, hasA = false): string {
-  const effectiveHasA = hasA || model.clause1?.value === 'A' || model.clause2?.value === 'A';
+  const effectiveHasA =
+    hasA ||
+    model.clause1?.value === 'A' ||
+    model.clause2?.value === 'A' ||
+    model.clause3?.value === 'A';
   const cond = formatCondition(model, lang);
 
   switch (lang) {
@@ -327,10 +389,23 @@ export function evalClause(clause: Clause, s: number, t: number, A: number): boo
 }
 
 export function evalModel(model: ProgramModel, s: number, t: number, A: number): boolean {
-  let result = evalClause(model.clause1, s, t, A);
+  const r1 = evalClause(model.clause1, s, t, A);
+  let result = r1;
   if (model.clause2 && model.logicalOp) {
-    const res2 = evalClause(model.clause2, s, t, A);
-    result = model.logicalOp === 'or' ? result || res2 : result && res2;
+    const r2 = evalClause(model.clause2, s, t, A);
+    if (model.clause3 && model.op2) {
+      const r3 = evalClause(model.clause3, s, t, A);
+      const applyOp = (a: boolean, b: boolean, op: LogicalOp) => (op === 'or' ? a || b : a && b);
+      if (model.shape === 'right') {
+        const inner = applyOp(r2, r3, model.op2);
+        result = applyOp(r1, inner, model.logicalOp);
+      } else {
+        const inner = applyOp(r1, r2, model.logicalOp);
+        result = applyOp(inner, r3, model.op2);
+      }
+    } else {
+      result = model.logicalOp === 'or' ? r1 || r2 : r1 && r2;
+    }
   }
   return model.negate === true ? !result : result;
 }
@@ -411,6 +486,220 @@ function getMulDescription(clause: Clause): string {
   if (!clause.mul) return '';
   const otherVar = clause.variable === 's' ? 't' : 's';
   return `${clause.mul.k} * ${otherVar} — это число ${otherVar}, умноженное на ${clause.mul.k}`;
+}
+
+export function getModelClauses(model: ProgramModel): Clause[] {
+  const clauses: Clause[] = [model.clause1];
+  if (model.clause2) clauses.push(model.clause2);
+  if (model.clause3) clauses.push(model.clause3);
+  return clauses;
+}
+
+export function hasBranchCoverage(
+  model: ProgramModel,
+  pairs: [number, number][],
+  A: number
+): boolean {
+  if (pairs.length === 0) return false;
+  for (const clause of getModelClauses(model)) {
+    let trueCount = 0;
+    for (const [s, t] of pairs) {
+      if (evalClause(clause, s, t, A)) trueCount++;
+    }
+    if (trueCount === 0 || trueCount === pairs.length) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export function hasClauseSignificance(
+  model: ProgramModel,
+  pairs: [number, number][],
+  A: number
+): boolean {
+  const clauses = getModelClauses(model);
+  for (let idx = 0; idx < clauses.length; idx++) {
+    const flippedClause: Clause = { ...clauses[idx], negate: !clauses[idx].negate };
+    const flippedModel: ProgramModel =
+      idx === 0
+        ? { ...model, clause1: flippedClause }
+        : idx === 1
+          ? { ...model, clause2: flippedClause }
+          : { ...model, clause3: flippedClause };
+    let changed = false;
+    for (const [s, t] of pairs) {
+      if (evalModel(model, s, t, A) !== evalModel(flippedModel, s, t, A)) {
+        changed = true;
+        break;
+      }
+    }
+    if (!changed) return false;
+  }
+  return true;
+}
+
+export function buildOperatorNotes(model: ProgramModel): string[] {
+  const notes: string[] = [];
+  for (const c of getModelClauses(model)) {
+    if (c.arith) {
+      const desc = getArithDescription(c);
+      if (desc) notes.push(`   - ${desc}`);
+    }
+    if (c.mul) {
+      const desc = getMulDescription(c);
+      if (desc) notes.push(`   - ${desc}`);
+    }
+  }
+  if (model.clause3 && (model.shape === 'left' || model.shape === 'right')) {
+    if (model.omitParens) {
+      const c1Py = formatClause(model.clause1, 'Python');
+      const c2Py = formatClause(model.clause2!, 'Python');
+      const c3Py = formatClause(model.clause3, 'Python');
+      if (model.shape === 'right') {
+        notes.push(
+          `   - И выполняется раньше ИЛИ: запись «${c1Py} или ${c2Py} и ${c3Py}» означает «${c1Py} или (${c2Py} и ${c3Py})»`
+        );
+      } else {
+        notes.push(
+          `   - И выполняется раньше ИЛИ: запись «${c1Py} и ${c2Py} или ${c3Py}» означает «(${c1Py} и ${c2Py}) или ${c3Py}»`
+        );
+      }
+    } else {
+      notes.push(`   - Скобки задают порядок: сначала вычисляется то, что в скобках`);
+    }
+  }
+  return notes;
+}
+
+export function buildBreakdownLines(
+  model: ProgramModel,
+  pairs: [number, number][],
+  target: 'YES' | 'NO',
+  A = 0
+): string[] {
+  const lines: string[] = [];
+  if (model.clause3 && model.clause2 && model.logicalOp && model.op2) {
+    const op1Ru = model.logicalOp === 'or' ? 'ИЛИ' : 'И';
+    const op2Ru = model.op2 === 'or' ? 'ИЛИ' : 'И';
+    const shape = model.shape ?? (model.logicalOp === model.op2 ? 'flat' : 'left');
+    for (const [s, t] of pairs) {
+      const w1 = evalClause(model.clause1, s, t, A) ? 'истина' : 'ложь';
+      const w2 = evalClause(model.clause2, s, t, A) ? 'истина' : 'ложь';
+      const w3 = evalClause(model.clause3, s, t, A) ? 'истина' : 'ложь';
+      const res = evalModel(model, s, t, A);
+      let exprRu: string;
+      if (shape === 'left') {
+        exprRu = `(${w1} ${op1Ru} ${w2}) ${op2Ru} ${w3}`;
+      } else if (shape === 'right') {
+        exprRu = `${w1} ${op1Ru} (${w2} ${op2Ru} ${w3})`;
+      } else {
+        exprRu = `${w1} ${op1Ru} ${w2} ${op2Ru} ${w3}`;
+      }
+      if (model.negate) {
+        exprRu = `НЕ (${exprRu})`;
+      }
+      lines.push(`(${s}, ${t}): ${exprRu} → ${res ? 'истина' : 'ложь'}`);
+    }
+    return lines;
+  }
+
+  for (let i = 0; i < pairs.length; i++) {
+    const [s, t] = pairs[i];
+    const c1 = evalClause(model.clause1, s, t, A);
+    const c2 = model.clause2 ? evalClause(model.clause2, s, t, A) : true;
+    const res = evalModel(model, s, t, A);
+    const output = res ? 'YES' : 'NO';
+    const isTarget = output === target;
+    const opRu = model.logicalOp === 'or' ? 'ИЛИ' : 'И';
+
+    let c1Str = formatClause(model.clause1, 'Python');
+    c1Str = c1Str.replace(/\bs\b/g, String(s)).replace(/\bt\b/g, String(t));
+
+    let c2Str = model.clause2 ? formatClause(model.clause2, 'Python') : '';
+    if (c2Str) {
+      c2Str = c2Str.replace(/\bs\b/g, String(s)).replace(/\bt\b/g, String(t));
+    }
+
+    let c1Status = c1 ? 'истина' : 'ложь';
+    if (model.clause1.negate) {
+      const c1Raw = evalClause({ ...model.clause1, negate: false }, s, t, A);
+      c1Status = `${c1Raw ? 'истина' : 'ложь'} → после НЕ: ${c1 ? 'истина' : 'ложь'}`;
+    }
+
+    let c2Status = c2 ? 'истина' : 'ложь';
+    if (model.clause2?.negate) {
+      const c2Raw = evalClause({ ...model.clause2, negate: false }, s, t, A);
+      c2Status = `${c2Raw ? 'истина' : 'ложь'} → после НЕ: ${c2 ? 'истина' : 'ложь'}`;
+    }
+
+    const exprBody =
+      `${c1Str} [${c1Status}] ` +
+      `${model.clause2 ? `${opRu} ${c2Str} [${c2Status}] ` : ''}`;
+
+    const modelNegNote = model.negate
+      ? `not (${exprBody.trimEnd()}) [${!res ? 'истина' : 'ложь'} → после НЕ: ${res ? 'истина' : 'ложь'}] `
+      : exprBody;
+
+    lines.push(
+      `${i + 1}) Пара (${s}, ${t}): ` +
+      modelNegNote +
+      `=> результат: ${output} ${isTarget ? '✓' : ''}`
+    );
+  }
+  return lines;
+}
+
+export function buildThreeClauseExplanation(
+  model: ProgramModel,
+  pairs: [number, number][],
+  target: 'YES' | 'NO',
+  N: number,
+  questionType: Level2QuestionType,
+  validAs: number[],
+  correctAnswer: string
+): string {
+  const pythonCond = formatCondition(model, 'Python');
+  const { alwaysMatches, neverMatches, dependsOnA } = classifyPairsByA(model, pairs, target);
+  const explanationLines: string[] = [];
+  explanationLines.push(`ПОЛНЫЙ ПОШАГОВЫЙ РАЗБОР:\n`);
+  explanationLines.push(`Условие программы (Python): ${pythonCond}`);
+  explanationLines.push(`Целевой результат: ровно ${N} ${pluralTimes(N)} выводится "${target}".\n`);
+  if (model.negate || model.clause1.negate || model.clause2?.negate || model.clause3?.negate) {
+    explanationLines.push(`Пояснение: НЕ (…) меняет результат условия на противоположный: если условие в скобках истинно, то после НЕ оно ложно, и наоборот.\n`);
+  }
+
+  explanationLines.push(`1) Пояснение к условным операторам:`);
+  explanationLines.push(...buildOperatorNotes(model));
+  explanationLines.push(``);
+
+  explanationLines.push(`2) Анализ 9 пар чисел:`);
+  explanationLines.push(`   - Пары, которые ВСЕГДА выводят "${target}" (независимо от A): ${alwaysMatches.length > 0 ? alwaysMatches.join(', ') : 'нет'}`);
+  explanationLines.push(`   - Пары, которые НИКОГДА не выводят "${target}": ${neverMatches.length > 0 ? neverMatches.join(', ') : 'нет'}`);
+  explanationLines.push(`   - Пары, вывод которых зависит от значения A: ${dependsOnA.length > 0 ? dependsOnA.join(', ') : 'нет'}\n`);
+
+  const refA = validAs.length > 0 ? validAs[0] : 0;
+  explanationLines.push(`   Построчный разбор для A = ${refA}:`);
+  for (const line of buildBreakdownLines(model, pairs, target, refA)) {
+    explanationLines.push(`   - ${line}`);
+  }
+  explanationLines.push(``);
+
+  explanationLines.push(`3) Поиск подходящих значений A:`);
+  explanationLines.push(`   Проверив диапазон возможных значений A, находим все целые A, при которых ровно ${N} пар дают результат "${target}".`);
+  explanationLines.push(`   Множество подходящих значений A: [${validAs.slice(0, 15).join(', ')}${validAs.length > 15 ? ', ...' : ''}]`);
+  if (questionType === 'count') {
+    explanationLines.push(`   Вопрос требует найти КОЛИЧЕСТВО таких значений A.`);
+    explanationLines.push(`   Всего подходящих значений: ${validAs.length}.`);
+  } else if (questionType === 'max') {
+    explanationLines.push(`   Вопрос требует найти НАИБОЛЬШЕЕ из этих значений A.`);
+    explanationLines.push(`   Максимальное A: ${Math.max(...validAs)}.`);
+  } else {
+    explanationLines.push(`   Вопрос требует найти НАИМЕНЬШЕЕ из этих значений A.`);
+    explanationLines.push(`   Минимальное A: ${Math.min(...validAs)}.`);
+  }
+  explanationLines.push(`\nПравильный ответ: ${correctAnswer}`);
+  return explanationLines.join('\n');
 }
 
 const makeSimpleClauseL1 = (varName: 's' | 't', rng: RNG): Clause => {
@@ -1087,8 +1376,105 @@ print(result)`;
 };
 
 const L3_WIDE_PROB = 0.75;
+export const L3_THREE_PROB = 0.35;
 
-const generateLevel3 = (rng: RNG) => {
+export interface L3RejectStats {
+  pairChecks: number;
+  emptyValidAs: number;
+  wide: number;
+  filters: number;
+  coverage: number;
+  significance: number;
+  accepted: number;
+}
+
+export interface L3GenStats {
+  attempts: number;
+  twoClause: L3RejectStats;
+  threeClause: L3RejectStats;
+  eligibleOmitTotal: number;
+  eligibleOmitWant: number;
+  omittedTotal: number;
+  rightOrAndTotal: number;
+  rightOrAndEffectiveTrap: number;
+  rightOrAndOmitted: number;
+}
+
+function emptyRejectStats(): L3RejectStats {
+  return {
+    pairChecks: 0,
+    emptyValidAs: 0,
+    wide: 0,
+    filters: 0,
+    coverage: 0,
+    significance: 0,
+    accepted: 0,
+  };
+}
+
+function isClauseSignificantAt(
+  model: ProgramModel,
+  clauseIdx: number,
+  pairs: [number, number][],
+  A: number
+): boolean {
+  const clauses = getModelClauses(model);
+  const c = clauses[clauseIdx];
+  const flippedClause: Clause = { ...c, negate: !c.negate };
+  const flippedModel: ProgramModel =
+    clauseIdx === 0
+      ? { ...model, clause1: flippedClause }
+      : clauseIdx === 1
+        ? { ...model, clause2: flippedClause }
+        : { ...model, clause3: flippedClause };
+  for (const [s, t] of pairs) {
+    if (evalModel(model, s, t, A) !== evalModel(flippedModel, s, t, A)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isModelSignificantForL3(
+  model: ProgramModel,
+  pairs: [number, number][],
+  refA: number
+): boolean {
+  const clauses = getModelClauses(model);
+  for (let idx = 0; idx < clauses.length; idx++) {
+    if (clauses[idx].value !== 'A') {
+      if (!isClauseSignificantAt(model, idx, pairs, refA)) {
+        return false;
+      }
+    }
+  }
+  for (let idx = 0; idx < clauses.length; idx++) {
+    if (clauses[idx].value === 'A') {
+      if (isClauseSignificantAt(model, idx, pairs, refA)) {
+        continue;
+      }
+      let anySig = false;
+      for (let A = -200; A <= 200; A++) {
+        if (isClauseSignificantAt(model, idx, pairs, A)) {
+          anySig = true;
+          break;
+        }
+      }
+      if (!anySig) return false;
+    }
+  }
+  return true;
+}
+
+function isEligibleOmitParens(model: ProgramModel): boolean {
+  if (!model.clause3 || !model.logicalOp || !model.op2) return false;
+  return (
+    (model.shape === 'left' && model.logicalOp === 'and' && model.op2 === 'or') ||
+    (model.shape === 'right' && model.logicalOp === 'or' && model.op2 === 'and')
+  );
+}
+
+const generateLevel3Core = (rng: RNG, stats?: L3GenStats) => {
   const ops: ComparisonOp[] = ['>', '<', '>=', '<=', '==', '!='];
   const logicalOps: LogicalOp[] = ['or', 'and'];
   const questionTypes: Level2QuestionType[] = ['count', 'max', 'min'];
@@ -1100,17 +1486,15 @@ const generateLevel3 = (rng: RNG) => {
   let N = 3;
   let validAs: number[] = [];
   let correctAnswer = '';
+  let refAForExplain = 0;
 
   let attempts = 0;
   while (attempts < 300) {
     attempts++;
+    if (stats) stats.attempts++;
 
-    const aInSecondClause = rng.next() < 0.5;
-    const constVar = aInSecondClause ? 's' : 't';
-    const aVar = aInSecondClause ? 't' : 's';
-
-    const constHasArith = rng.next() < 0.6;
-    const aHasArith = constHasArith ? (rng.next() < 0.4) : true;
+    const isThreeClause = rng.next() < L3_THREE_PROB;
+    const bucket = stats ? (isThreeClause ? stats.threeClause : stats.twoClause) : null;
 
     const makeClause = (varName: 's' | 't', isA: boolean, hasArith: boolean): Clause => {
       if (!hasArith) {
@@ -1140,57 +1524,150 @@ const generateLevel3 = (rng: RNG) => {
       }
     };
 
-    const clauseConst = makeClause(constVar, false, constHasArith);
-    const clauseA = makeClause(aVar, true, aHasArith);
-    const logOp = rng.pick(logicalOps);
+    if (!isThreeClause) {
+      const aInSecondClause = rng.next() < 0.5;
+      const constVar = aInSecondClause ? 's' : 't';
+      const aVar = aInSecondClause ? 't' : 's';
 
-    model = aInSecondClause
-      ? { clause1: clauseConst, clause2: clauseA, logicalOp: logOp }
-      : { clause1: clauseA, clause2: clauseConst, logicalOp: logOp };
+      const constHasArith = rng.next() < 0.6;
+      const aHasArith = constHasArith ? (rng.next() < 0.4) : true;
 
-    if (rng.next() < 0.15) {
-      const mulOps: ComparisonOp[] = ['>', '<', '>=', '<='];
-      const mulClause: Clause = {
-        variable: constVar,
-        op: rng.pick(mulOps),
-        value: aVar,
-        mul: { k: rng.pick([2, 3]) },
-      };
-      if (aInSecondClause) {
-        model.clause1 = mulClause;
-      } else {
-        model.clause2 = mulClause;
+      const clauseConst = makeClause(constVar, false, constHasArith);
+      const clauseA = makeClause(aVar, true, aHasArith);
+      const logOp = rng.pick(logicalOps);
+
+      model = aInSecondClause
+        ? { clause1: clauseConst, clause2: clauseA, logicalOp: logOp }
+        : { clause1: clauseA, clause2: clauseConst, logicalOp: logOp };
+
+      if (rng.next() < 0.15) {
+        const mulOps: ComparisonOp[] = ['>', '<', '>=', '<='];
+        const mulClause: Clause = {
+          variable: constVar,
+          op: rng.pick(mulOps),
+          value: aVar,
+          mul: { k: rng.pick([2, 3]) },
+        };
+        if (aInSecondClause) {
+          model.clause1 = mulClause;
+        } else {
+          model.clause2 = mulClause;
+        }
       }
-    }
 
-    if (rng.next() < 0.35) {
-      const negRoll = rng.next();
-      if (negRoll < 0.35) {
-        if (rng.next() < 0.5) {
+      if (rng.next() < 0.35) {
+        const negRoll = rng.next();
+        if (negRoll < 0.35) {
+          if (rng.next() < 0.5) {
+            model.clause1.negate = true;
+          } else if (model.clause2) {
+            model.clause2.negate = true;
+          }
+        } else if (negRoll < 0.60) {
           model.clause1.negate = true;
-        } else if (model.clause2) {
-          model.clause2.negate = true;
+          if (model.clause2) {
+            model.clause2.negate = true;
+          }
+        } else {
+          model.negate = true;
         }
-      } else if (negRoll < 0.60) {
-        model.clause1.negate = true;
-        if (model.clause2) {
-          model.clause2.negate = true;
+      }
+    } else {
+      const aPos = rng.int(0, 2);
+      const vars: Array<'s' | 't'> = [
+        rng.next() < 0.5 ? 's' : 't',
+        rng.next() < 0.5 ? 's' : 't',
+        rng.next() < 0.5 ? 's' : 't',
+      ];
+      if (vars[0] === vars[1] && vars[1] === vars[2]) {
+        const flipIdx = aPos === 0 ? 1 : 0;
+        vars[flipIdx] = vars[flipIdx] === 's' ? 't' : 's';
+      }
+
+      const makeThreeNonAClause = (varName: 's' | 't', hasArith: boolean): Clause => {
+        if (!hasArith) {
+          const ineqOps: ComparisonOp[] = ['>', '<', '>=', '<='];
+          const op = rng.next() < 0.88 ? rng.pick(ineqOps) : rng.pick(ops);
+          const val = rng.int(1, 12);
+          return { variable: varName, op, value: val };
         }
-      } else {
-        model.negate = true;
+        const arithOp: '%' | '//' = rng.next() < 0.5 ? '%' : '//';
+        const k = rng.pick([2, 3, 4, 5]);
+        if (arithOp === '%') {
+          const op = rng.next() < 0.5 ? '==' : '!=';
+          const val = rng.next() < 0.5 ? 0 : rng.int(0, k - 1);
+          return { variable: varName, arith: { op: '%', operand: k }, op, value: val };
+        }
+        const ineqOps: ComparisonOp[] = ['>', '<', '>=', '<='];
+        const op = rng.next() < 0.85 ? rng.pick(ineqOps) : rng.pick(ops);
+        const maxVal = Math.max(1, Math.floor(15 / k));
+        const val = rng.int(1, maxVal);
+        return { variable: varName, arith: { op: '//', operand: k }, op, value: val };
+      };
+
+      const nonAIndices = [0, 1, 2].filter((idx) => idx !== aPos);
+      const aHasArith = rng.next() < 0.35;
+      let arithCount = aHasArith ? 1 : 0;
+
+      const clauses: Clause[] = new Array(3);
+      clauses[aPos] = makeClause(vars[aPos], true, aHasArith);
+
+      for (const idx of nonAIndices) {
+        const hasArith = arithCount < 2 && rng.next() < 0.35;
+        if (hasArith) arithCount++;
+        clauses[idx] = makeThreeNonAClause(vars[idx], hasArith);
+      }
+
+      if (rng.next() < 0.15) {
+        const noArithNonA = nonAIndices.filter((idx) => !clauses[idx].arith);
+        const mulIdx = noArithNonA.length > 0 ? rng.pick(noArithNonA) : rng.pick(nonAIndices);
+        const mulOps: ComparisonOp[] = ['>', '<', '>=', '<='];
+        const mulVar = vars[mulIdx];
+        const otherVar = mulVar === 's' ? 't' : 's';
+        clauses[mulIdx] = {
+          variable: mulVar,
+          op: rng.pick(mulOps),
+          value: otherVar,
+          mul: { k: rng.pick([2, 3]) },
+        };
+      }
+
+      const op1 = rng.pick(logicalOps);
+      const op2 = rng.pick(logicalOps);
+      const shape: 'flat' | 'left' | 'right' =
+        op1 === op2 ? 'flat' : rng.next() < 0.5 ? 'left' : 'right';
+
+      model = {
+        clause1: clauses[0],
+        clause2: clauses[1],
+        logicalOp: op1,
+        clause3: clauses[2],
+        op2,
+        shape,
+      };
+
+      if (rng.next() < 0.35) {
+        const negRoll = rng.next();
+        if (negRoll < 0.35) {
+          clauses[rng.int(0, 2)].negate = true;
+        } else if (negRoll < 0.60) {
+          const skip = rng.int(0, 2);
+          for (let ci = 0; ci < 3; ci++) {
+            if (ci !== skip) clauses[ci].negate = true;
+          }
+        } else {
+          model.negate = true;
+        }
       }
     }
 
-    const sUnderArith =
-      (model.clause1.variable === 's' && Boolean(model.clause1.arith)) ||
-      (Boolean(model.clause2) && model.clause2!.variable === 's' && Boolean(model.clause2!.arith));
-    const tUnderArith =
-      (model.clause1.variable === 't' && Boolean(model.clause1.arith)) ||
-      (Boolean(model.clause2) && model.clause2!.variable === 't' && Boolean(model.clause2!.arith));
+    const modelClauses = getModelClauses(model);
+    const sUnderArith = modelClauses.some((c) => c.variable === 's' && Boolean(c.arith));
+    const tUnderArith = modelClauses.some((c) => c.variable === 't' && Boolean(c.arith));
     const freeVarUseNegatives = (!sUnderArith || !tUnderArith) && rng.next() < 0.75;
 
-    const sIsDivisor = (model.clause1.arith?.operand === 's') || (model.clause2?.arith?.operand === 's');
-    const tIsDivisor = (model.clause1.arith?.operand === 't') || (model.clause2?.arith?.operand === 't');
+    const sIsDivisor = modelClauses.some((c) => c.arith?.operand === 's');
+    const tIsDivisor = modelClauses.some((c) => c.arith?.operand === 't');
 
     target = rng.next() < 0.5 ? 'YES' : 'NO';
     questionType = rng.pick(questionTypes);
@@ -1202,6 +1679,7 @@ const generateLevel3 = (rng: RNG) => {
 
     while (pairAttempts < 50) {
       pairAttempts++;
+      if (bucket) bucket.pairChecks++;
 
       pairs = [];
       for (let i = 0; i < 9; i++) {
@@ -1239,53 +1717,115 @@ const generateLevel3 = (rng: RNG) => {
         }
       }
 
-      if (validAs.length === 0) continue;
+      if (validAs.length === 0) {
+        if (bucket) bucket.emptyValidAs++;
+        continue;
+      }
 
       const includesMinBoundary = validAs.includes(-200);
       const includesMaxBoundary = validAs.includes(200);
 
-      if (requireWide && validAs.length < 2) continue;
+      if (requireWide && validAs.length < 2) {
+        if (bucket) bucket.wide++;
+        continue;
+      }
 
       let currentAns = '';
       let refA: number | null = null;
 
       if (questionType === 'count') {
-        if (includesMinBoundary || includesMaxBoundary) continue;
-        if (validAs.length < 1 || validAs.length > 10) continue;
+        if (includesMinBoundary || includesMaxBoundary || validAs.length < 1 || validAs.length > 10) {
+          if (bucket) bucket.filters++;
+          continue;
+        }
         currentAns = String(validAs.length);
         refA = validAs[0];
       } else if (questionType === 'max') {
-        if (includesMaxBoundary) continue;
+        if (includesMaxBoundary) {
+          if (bucket) bucket.filters++;
+          continue;
+        }
         const maxA = Math.max(...validAs);
         currentAns = String(maxA);
         refA = maxA;
       } else if (questionType === 'min') {
-        if (includesMinBoundary) continue;
+        if (includesMinBoundary) {
+          if (bucket) bucket.filters++;
+          continue;
+        }
         const minA = Math.min(...validAs);
         currentAns = String(minA);
         refA = minA;
       }
 
-      if (refA === null) continue;
-
-      // Branch coverage check on refA
-      let c1TrueCount = 0;
-      let c2TrueCount = 0;
-      for (const [s, t] of pairs) {
-        if (evalClause(model.clause1, s, t, refA)) c1TrueCount++;
-        if (model.clause2 && evalClause(model.clause2, s, t, refA)) c2TrueCount++;
+      if (refA === null) {
+        if (bucket) bucket.filters++;
+        continue;
       }
 
-      if (c1TrueCount === 0 || c1TrueCount === 9) continue;
-      if (model.clause2 && (c2TrueCount === 0 || c2TrueCount === 9)) continue;
+      if (!hasBranchCoverage(model, pairs, refA)) {
+        if (bucket) bucket.coverage++;
+        continue;
+      }
 
+      if (!isModelSignificantForL3(model, pairs, refA)) {
+        if (bucket) bucket.significance++;
+        continue;
+      }
+
+      if (bucket) bucket.accepted++;
       correctAnswer = currentAns;
+      refAForExplain = refA;
       validModelPairsFound = true;
       break;
     }
 
     if (validModelPairsFound) {
       break;
+    }
+  }
+
+  if (isEligibleOmitParens(model)) {
+    if (stats) stats.eligibleOmitTotal++;
+    const wantOmit = rng.next() < L3_OMIT_PAREN_PROB;
+    if (wantOmit && stats) stats.eligibleOmitWant++;
+
+    if (model.shape === 'right' && model.logicalOp === 'or' && model.op2 === 'and') {
+      if (stats) stats.rightOrAndTotal++;
+      if (wantOmit || stats) {
+        const wrongModel: ProgramModel = { ...model, shape: 'left' };
+        const wrongValidAs: number[] = [];
+        for (let A = -200; A <= 200; A++) {
+          let matches = 0;
+          for (const [s, t] of pairs) {
+            const isYes = evalModel(wrongModel, s, t, A);
+            if ((target === 'YES' && isYes) || (target === 'NO' && !isYes)) {
+              matches++;
+            }
+          }
+          if (matches === N) wrongValidAs.push(A);
+        }
+        const wrongAns =
+          wrongValidAs.length === 0
+            ? ''
+            : questionType === 'count'
+              ? String(wrongValidAs.length)
+              : questionType === 'max'
+                ? String(Math.max(...wrongValidAs))
+                : String(Math.min(...wrongValidAs));
+        const trapEffective = wrongAns !== correctAnswer;
+        if (stats && trapEffective) stats.rightOrAndEffectiveTrap++;
+        if (wantOmit && trapEffective) {
+          model.omitParens = true;
+          if (stats) {
+            stats.omittedTotal++;
+            stats.rightOrAndOmitted++;
+          }
+        }
+      }
+    } else if (wantOmit) {
+      model.omitParens = true;
+      if (stats) stats.omittedTotal++;
     }
   }
 
@@ -1314,34 +1854,26 @@ const generateLevel3 = (rng: RNG) => {
   explanationLines.push(`ПОЛНЫЙ ПОШАГОВЫЙ РАЗБОР:\n`);
   explanationLines.push(`Условие программы (Python): ${pythonCond}`);
   explanationLines.push(`Целевой результат: ровно ${N} ${pluralTimes(N)} выводится "${target}".\n`);
-  if (model.negate || model.clause1.negate || model.clause2?.negate) {
+  if (model.negate || model.clause1.negate || model.clause2?.negate || model.clause3?.negate) {
     explanationLines.push(`Пояснение: НЕ (…) меняет результат условия на противоположный: если условие в скобках истинно, то после НЕ оно ложно, и наоборот.\n`);
   }
 
   explanationLines.push(`1) Пояснение к условным операторам:`);
-  if (model.clause1.arith) {
-    const desc = getArithDescription(model.clause1);
-    if (desc) explanationLines.push(`   - ${desc}`);
-  }
-  if (model.clause1.mul) {
-    const desc = getMulDescription(model.clause1);
-    if (desc) explanationLines.push(`   - ${desc}`);
-  }
-  if (model.clause2 && model.clause2.arith) {
-    const desc = getArithDescription(model.clause2);
-    if (desc) explanationLines.push(`   - ${desc}`);
-  }
-  if (model.clause2 && model.clause2.mul) {
-    const desc = getMulDescription(model.clause2);
-    if (desc) explanationLines.push(`   - ${desc}`);
-  }
+  explanationLines.push(...buildOperatorNotes(model));
   explanationLines.push(``);
 
   explanationLines.push(`2) Анализ 9 пар чисел:`);
   explanationLines.push(`   - Пары, которые ВСЕГДА выводят "${target}" (независимо от A): ${alwaysMatches.length > 0 ? alwaysMatches.join(', ') : 'нет'}`);
   explanationLines.push(`   - Пары, которые НИКОГДА не выводят "${target}": ${neverMatches.length > 0 ? neverMatches.join(', ') : 'нет'}`);
   explanationLines.push(`   - Пары, вывод которых зависит от значения A: ${dependsOnA.length > 0 ? dependsOnA.join(', ') : 'нет'}\n`);
-  const mulClauseForExplain = model.clause1.mul ? model.clause1 : (model.clause2?.mul ? model.clause2 : null);
+  if (model.clause3) {
+    explanationLines.push(`   Построчный разбор для A = ${refAForExplain}:`);
+    for (const line of buildBreakdownLines(model, pairs, target, refAForExplain)) {
+      explanationLines.push(`   - ${line}`);
+    }
+    explanationLines.push(``);
+  }
+  const mulClauseForExplain = getModelClauses(model).find((c) => Boolean(c.mul)) ?? null;
   if (mulClauseForExplain && mulClauseForExplain.mul) {
     const k = mulClauseForExplain.mul.k;
     explanationLines.push(`   Проверка условия с умножением для 9 пар:`);
@@ -1440,10 +1972,31 @@ print(result)`;
   };
 };
 
+export function generateLevel3WithStats(rng: RNG) {
+  const stats: L3GenStats = {
+    attempts: 0,
+    twoClause: emptyRejectStats(),
+    threeClause: emptyRejectStats(),
+    eligibleOmitTotal: 0,
+    eligibleOmitWant: 0,
+    omittedTotal: 0,
+    rightOrAndTotal: 0,
+    rightOrAndEffectiveTrap: 0,
+    rightOrAndOmitted: 0,
+  };
+  const data = generateLevel3Core(rng, stats);
+  return { data, stats };
+}
+
+const generateLevel3 = (rng: RNG) => generateLevel3Core(rng);
+
 const Task6Renderer: React.FC<{ taskData: any; state: TaskModuleState }> = ({ taskData, state }) => {
   const [selectedLang, setSelectedLang] = useState<Language>('Python');
 
-  const hasA = taskData.model?.clause1?.value === 'A' || taskData.model?.clause2?.value === 'A';
+  const hasA =
+    taskData.model?.clause1?.value === 'A' ||
+    taskData.model?.clause2?.value === 'A' ||
+    taskData.model?.clause3?.value === 'A';
   const codeText = renderProgram(taskData.model, selectedLang, hasA);
 
   return (

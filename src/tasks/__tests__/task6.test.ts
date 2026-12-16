@@ -2,6 +2,8 @@ import { describe, it, expect, vi } from 'vitest';
 import {
   task6,
   Clause,
+  ComparisonOp,
+  LogicalOp,
   ProgramModel,
   LANGUAGES,
   renderProgram,
@@ -13,6 +15,10 @@ import {
   evalModel,
   pluralTimes,
   classifyPairsByA,
+  buildOperatorNotes,
+  buildBreakdownLines,
+  hasBranchCoverage,
+  hasClauseSignificance,
 } from '../task6';
 import { hashSeed, makeRng } from '../../utils/rng';
 
@@ -106,7 +112,10 @@ describe('task6 stage A formatting, pluralTimes & classifyPairsByA', () => {
     for (const level of [1, 2, 3] as const) {
       for (let i = 0; i < 200; i++) {
         const data = task6.generate(level, makeRng(hashSeed(`t6-algo-${level}-${i}`)));
-        const hasA = data.model.clause1?.value === 'A' || data.model.clause2?.value === 'A';
+        const hasA =
+          data.model.clause1?.value === 'A' ||
+          data.model.clause2?.value === 'A' ||
+          data.model.clause3?.value === 'A';
         const algo = renderProgram(data.model, 'Алгоритмический', hasA);
 
         expect(algo).not.toContain('≥');
@@ -115,8 +124,14 @@ describe('task6 stage A formatting, pluralTimes & classifyPairsByA', () => {
         expect(algo).not.toContain(' div ');
         expect(algo).not.toContain('ввод s, t');
 
-        const hasMod = data.model.clause1.arith?.op === '%' || data.model.clause2?.arith?.op === '%';
-        const hasDiv = data.model.clause1.arith?.op === '//' || data.model.clause2?.arith?.op === '//';
+        const hasMod =
+          data.model.clause1.arith?.op === '%' ||
+          data.model.clause2?.arith?.op === '%' ||
+          data.model.clause3?.arith?.op === '%';
+        const hasDiv =
+          data.model.clause1.arith?.op === '//' ||
+          data.model.clause2?.arith?.op === '//' ||
+          data.model.clause3?.arith?.op === '//';
         if (hasMod) expect(algo).toContain('mod(');
         if (hasDiv) expect(algo).toContain('div(');
 
@@ -136,10 +151,13 @@ describe('task6 stage A formatting, pluralTimes & classifyPairsByA', () => {
     for (const level of [1, 2, 3] as const) {
       for (let i = 0; i < 200; i++) {
         const data = task6.generate(level, makeRng(hashSeed(`t6-cpp-${level}-${i}`)));
-        const hasA = data.model.clause1?.value === 'A' || data.model.clause2?.value === 'A';
+        const hasA =
+          data.model.clause1?.value === 'A' ||
+          data.model.clause2?.value === 'A' ||
+          data.model.clause3?.value === 'A';
         const cpp = renderProgram(data.model, 'С++', hasA);
 
-        expect(cpp).not.toContain('((');
+        if (!data.model.clause3) expect(cpp).not.toContain('((');
         expect(cpp).not.toContain('cin >> s >> t');
         expect(cpp).toContain('cin >> s;');
         expect(cpp).toContain('cin >> t;');
@@ -163,6 +181,7 @@ describe('task6 stage A formatting, pluralTimes & classifyPairsByA', () => {
       const level = ((i % 3) + 1) as 1 | 2 | 3;
       const data = task6.generate(level, makeRng(hashSeed(`t6-pypas-${i}`)));
       if (
+        data.model.clause3 ||
         data.model.negate ||
         data.model.clause1.negate ||
         data.model.clause2?.negate ||
@@ -248,7 +267,10 @@ describe('task6 stage A formatting, pluralTimes & classifyPairsByA', () => {
     for (const level of [1, 2, 3] as const) {
       for (let i = 0; i < 200; i++) {
         const data = task6.generate(level, makeRng(hashSeed(`t6-basic-${level}-${i}`)));
-        const hasA = data.model.clause1?.value === 'A' || data.model.clause2?.value === 'A';
+        const hasA =
+          data.model.clause1?.value === 'A' ||
+          data.model.clause2?.value === 'A' ||
+          data.model.clause3?.value === 'A';
         const basic = renderProgram(data.model, 'Бейсик', hasA);
 
         const ifLine = basic
@@ -257,16 +279,24 @@ describe('task6 stage A formatting, pluralTimes & classifyPairsByA', () => {
           .find((l) => l.startsWith('IF ') && l.endsWith(' THEN'));
         expect(ifLine).toBeDefined();
         const hasNegate = Boolean(
-          data.model.negate || data.model.clause1.negate || data.model.clause2?.negate
+          data.model.negate ||
+            data.model.clause1.negate ||
+            data.model.clause2?.negate ||
+            data.model.clause3?.negate
         );
-        if (!hasNegate) {
-          expect(ifLine!).not.toContain('(');
-          expect(ifLine!).not.toContain(')');
+        if (!data.model.clause3) {
+          if (!hasNegate) {
+            expect(ifLine!).not.toContain('(');
+            expect(ifLine!).not.toContain(')');
+          } else {
+            expect(ifLine!).toContain('NOT (');
+            const stripped = ifLine!.replace(/NOT \([^()]*\)/g, '');
+            expect(stripped).not.toContain('(');
+            expect(stripped).not.toContain(')');
+          }
         } else {
-          expect(ifLine!).toContain('NOT (');
-          const stripped = ifLine!.replace(/NOT \([^()]*\)/g, '');
-          expect(stripped).not.toContain('(');
-          expect(stripped).not.toContain(')');
+          expect(areParensBalanced(ifLine!)).toBe(true);
+          if (hasNegate) expect(ifLine!).toContain('NOT (');
         }
 
         const cond = ifLine!.slice(3, -5).trim();
@@ -623,7 +653,9 @@ describe('task6 stage B4 negate in generators', () => {
     for (let i = 0; i < 100; i++) {
       const d3 = task6.generate(3, makeRng(hashSeed(`t6-b4-3-${i}`)));
       const m3: ProgramModel = d3.model;
-      const hasClauseNeg3 = Boolean(m3.clause1.negate || m3.clause2?.negate);
+      const hasClauseNeg3 = Boolean(
+        m3.clause1.negate || m3.clause2?.negate || m3.clause3?.negate
+      );
       expect(Boolean(m3.negate && hasClauseNeg3)).toBe(false);
       if (m3.negate || hasClauseNeg3) l3Neg++;
     }
@@ -777,7 +809,18 @@ describe('task6 stage B6a negate in Level 3', () => {
       let r = r1;
       if (m.clause2 && m.logicalOp) {
         const r2 = evalClauseIndep(m.clause2, s, t, A);
-        r = m.logicalOp === 'or' ? r1 || r2 : r1 && r2;
+        if (m.clause3 && m.op2) {
+          const r3 = evalClauseIndep(m.clause3, s, t, A);
+          if (m.shape === 'right') {
+            const inner = m.op2 === 'or' ? r2 || r3 : r2 && r3;
+            r = m.logicalOp === 'or' ? r1 || inner : r1 && inner;
+          } else {
+            const inner = m.logicalOp === 'or' ? r1 || r2 : r1 && r2;
+            r = m.op2 === 'or' ? inner || r3 : inner && r3;
+          }
+        } else {
+          r = m.logicalOp === 'or' ? r1 || r2 : r1 && r2;
+        }
       }
       return m.negate ? !r : r;
     };
@@ -794,7 +837,7 @@ describe('task6 stage B6a negate in Level 3', () => {
     for (let i = 0; i < 200; i++) {
       const data = task6.generate(3, makeRng(hashSeed(`t6-b6a-${i}`)));
       const m: ProgramModel = data.model;
-      const hasClauseNeg = Boolean(m.clause1.negate || m.clause2?.negate);
+      const hasClauseNeg = Boolean(m.clause1.negate || m.clause2?.negate || m.clause3?.negate);
       expect(Boolean(m.negate && hasClauseNeg)).toBe(false);
 
       const hasNeg = Boolean(m.negate || hasClauseNeg);
@@ -875,7 +918,18 @@ describe('task6 stage B6b negative numbers in Level 3', () => {
       let r = r1;
       if (m.clause2 && m.logicalOp) {
         const r2 = evalClauseIndep(m.clause2, s, t, A);
-        r = m.logicalOp === 'or' ? r1 || r2 : r1 && r2;
+        if (m.clause3 && m.op2) {
+          const r3 = evalClauseIndep(m.clause3, s, t, A);
+          if (m.shape === 'right') {
+            const inner = m.op2 === 'or' ? r2 || r3 : r2 && r3;
+            r = m.logicalOp === 'or' ? r1 || inner : r1 && inner;
+          } else {
+            const inner = m.logicalOp === 'or' ? r1 || r2 : r1 && r2;
+            r = m.op2 === 'or' ? inner || r3 : inner && r3;
+          }
+        } else {
+          r = m.logicalOp === 'or' ? r1 || r2 : r1 && r2;
+        }
       }
       return m.negate ? !r : r;
     };
@@ -890,7 +944,7 @@ describe('task6 stage B6b negative numbers in Level 3', () => {
         negTasks++;
       }
 
-      for (const c of [m.clause1, m.clause2]) {
+      for (const c of [m.clause1, m.clause2, m.clause3]) {
         if (c?.arith) {
           const isS = c.variable === 's';
           for (const [s, t] of pairs) {
@@ -906,7 +960,8 @@ describe('task6 stage B6b negative numbers in Level 3', () => {
         expect(data.questionStr).toContain(`(${s}, ${t})`);
       }
 
-      const hasA = m.clause1.value === 'A' || m.clause2?.value === 'A';
+      const hasA =
+        m.clause1.value === 'A' || m.clause2?.value === 'A' || m.clause3?.value === 'A';
       for (const lang of LANGUAGES) {
         const cond = formatCondition(m, lang);
         expect(cond.length).toBeGreaterThan(0);
@@ -981,7 +1036,18 @@ describe('task6 stage B6c wide answer sets in Level 3', () => {
       let r = r1;
       if (m.clause2 && m.logicalOp) {
         const r2 = evalClauseIndep(m.clause2, s, t, A);
-        r = m.logicalOp === 'or' ? r1 || r2 : r1 && r2;
+        if (m.clause3 && m.op2) {
+          const r3 = evalClauseIndep(m.clause3, s, t, A);
+          if (m.shape === 'right') {
+            const inner = m.op2 === 'or' ? r2 || r3 : r2 && r3;
+            r = m.logicalOp === 'or' ? r1 || inner : r1 && inner;
+          } else {
+            const inner = m.logicalOp === 'or' ? r1 || r2 : r1 && r2;
+            r = m.op2 === 'or' ? inner || r3 : inner && r3;
+          }
+        } else {
+          r = m.logicalOp === 'or' ? r1 || r2 : r1 && r2;
+        }
       }
       return m.negate ? !r : r;
     };
@@ -1074,7 +1140,18 @@ describe('task6 stage B7 multiplication in Level 3', () => {
       let r = r1;
       if (m.clause2 && m.logicalOp) {
         const r2 = evalClauseIndep(m.clause2, s, t, A);
-        r = m.logicalOp === 'or' ? r1 || r2 : r1 && r2;
+        if (m.clause3 && m.op2) {
+          const r3 = evalClauseIndep(m.clause3, s, t, A);
+          if (m.shape === 'right') {
+            const inner = m.op2 === 'or' ? r2 || r3 : r2 && r3;
+            r = m.logicalOp === 'or' ? r1 || inner : r1 && inner;
+          } else {
+            const inner = m.logicalOp === 'or' ? r1 || r2 : r1 && r2;
+            r = m.op2 === 'or' ? inner || r3 : inner && r3;
+          }
+        } else {
+          r = m.logicalOp === 'or' ? r1 || r2 : r1 && r2;
+        }
       }
       return m.negate ? !r : r;
     };
@@ -1083,7 +1160,7 @@ describe('task6 stage B7 multiplication in Level 3', () => {
     for (let i = 0; i < 80; i++) {
       const data = task6.generate(3, makeRng(hashSeed(`t6-b7-${i}`)));
       const m: ProgramModel = data.model;
-      const mulClauses = [m.clause1, m.clause2].filter((c): c is Clause => Boolean(c?.mul));
+      const mulClauses = [m.clause1, m.clause2, m.clause3].filter((c): c is Clause => Boolean(c?.mul));
 
       if (mulClauses.length > 0) {
         mulTasks++;
@@ -1109,7 +1186,8 @@ describe('task6 stage B7 multiplication in Level 3', () => {
           }
 
           const mulExpr = `${k} * ${otherVar}`;
-          const hasA = m.clause1.value === 'A' || m.clause2?.value === 'A';
+          const hasA =
+            m.clause1.value === 'A' || m.clause2?.value === 'A' || m.clause3?.value === 'A';
           for (const lang of LANGUAGES) {
             expect(formatCondition(m, lang)).toContain(mulExpr);
             expect(renderProgram(m, lang, hasA)).toContain(mulExpr);
@@ -1145,6 +1223,344 @@ describe('task6 stage B7 multiplication in Level 3', () => {
     const mulShare = mulTasks / 80;
     expect(mulShare).toBeGreaterThanOrEqual(0.08);
     expect(mulShare).toBeLessThanOrEqual(0.25);
+  });
+});
+
+describe('task6 stage B8a three-clause model infrastructure', () => {
+  it('evaluates, formats 5 languages with group parens, explains, classifies, and checks coverage/significance across 30 synthetic models per structure', () => {
+    type Struct = 'and-and flat' | 'or-or flat' | 'left and-or' | 'right and-or' | 'left/right or-and';
+    const structs: Struct[] = [
+      'and-and flat',
+      'or-or flat',
+      'left and-or',
+      'right and-or',
+      'left/right or-and',
+    ];
+    const ops: ComparisonOp[] = ['>', '<', '>=', '<=', '==', '!='];
+    const mulOps: ComparisonOp[] = ['>', '<', '>=', '<='];
+
+    const evalClauseIndep = (c: Clause, s: number, t: number, A: number): boolean => {
+      let lhs = c.variable === 's' ? s : t;
+      if (c.arith) {
+        const m =
+          typeof c.arith.operand === 'number'
+            ? c.arith.operand
+            : c.arith.operand === 's'
+              ? s
+              : t;
+        if (m === 0) return false;
+        lhs = c.arith.op === '%' ? ((lhs % m) + m) % m : Math.floor(lhs / m);
+      }
+      const rhs = c.mul
+        ? c.mul.k * (c.variable === 's' ? t : s)
+        : typeof c.value === 'number'
+          ? c.value
+          : c.value === 'A'
+            ? A
+            : c.value === 's'
+              ? s
+              : t;
+      let res = false;
+      if (c.op === '>') res = lhs > rhs;
+      else if (c.op === '<') res = lhs < rhs;
+      else if (c.op === '>=') res = lhs >= rhs;
+      else if (c.op === '<=') res = lhs <= rhs;
+      else if (c.op === '==') res = lhs === rhs;
+      else res = lhs !== rhs;
+      return c.negate ? !res : res;
+    };
+
+    const evalByStructIndep = (
+      st: Struct,
+      idx: number,
+      m: ProgramModel,
+      s: number,
+      t: number,
+      A: number
+    ): boolean => {
+      const r1 = evalClauseIndep(m.clause1, s, t, A);
+      const r2 = evalClauseIndep(m.clause2!, s, t, A);
+      const r3 = evalClauseIndep(m.clause3!, s, t, A);
+      let res: boolean;
+      if (st === 'and-and flat') res = r1 && r2 && r3;
+      else if (st === 'or-or flat') res = r1 || r2 || r3;
+      else if (st === 'left and-or') res = (r1 && r2) || r3;
+      else if (st === 'right and-or') res = r1 && (r2 || r3);
+      else res = idx % 2 === 0 ? (r1 || r2) && r3 : r1 || (r2 && r3);
+      return m.negate ? !res : res;
+    };
+
+    const langTokens: Record<(typeof LANGUAGES)[number], { and: string; or: string }> = {
+      Python: { and: ' and ', or: ' or ' },
+      Паскаль: { and: ' and ', or: ' or ' },
+      Алгоритмический: { and: ' и ', or: ' или ' },
+      Бейсик: { and: ' AND ', or: ' OR ' },
+      'С++': { and: ' && ', or: ' || ' },
+    };
+
+    for (const st of structs) {
+      for (let idx = 0; idx < 30; idx++) {
+        const rng = makeRng(hashSeed(`t6-b8a-${st}-${idx}`));
+        const mkClause = (pos: number): Clause => {
+          const v = rng.next() < 0.5 ? 's' : 't';
+          const ov = v === 's' ? 't' : 's';
+          let c: Clause;
+          if (pos === idx % 3) {
+            c =
+              rng.next() < 0.4
+                ? { variable: v, arith: { op: rng.next() < 0.5 ? '%' : '//', operand: rng.pick([2, 3, 4]) }, op: rng.pick(ops), value: 'A' }
+                : { variable: v, op: rng.pick(ops), value: 'A' };
+          } else if (rng.next() < 0.25) {
+            c = { variable: v, op: rng.pick(mulOps), value: ov, mul: { k: rng.pick([2, 3] as const) } };
+          } else if (rng.next() < 0.5) {
+            c = { variable: v, arith: { op: rng.next() < 0.5 ? '%' : '//', operand: rng.pick([2, 3, 5]) }, op: rng.pick(ops), value: rng.int(0, 4) };
+          } else {
+            c = { variable: v, op: rng.pick(ops), value: rng.int(1, 15) };
+          }
+          if (rng.next() < 0.25) c.negate = true;
+          return c;
+        };
+
+        const c1 = mkClause(0);
+        const c2 = mkClause(1);
+        const c3 = mkClause(2);
+        const logicalOp: LogicalOp =
+          st === 'and-and flat' || st === 'left and-or' || st === 'right and-or' ? 'and' : 'or';
+        const op2: LogicalOp = st === 'and-and flat' || st === 'left/right or-and' ? 'and' : 'or';
+        const shape: 'flat' | 'left' | 'right' =
+          st === 'and-and flat' || st === 'or-or flat'
+            ? 'flat'
+            : st === 'left and-or'
+              ? 'left'
+              : st === 'right and-or'
+                ? 'right'
+                : idx % 2 === 0
+                  ? 'left'
+                  : 'right';
+
+        const model: ProgramModel = {
+          clause1: c1,
+          clause2: c2,
+          logicalOp,
+          clause3: c3,
+          op2,
+          shape,
+          ...(rng.next() < 0.2 ? { negate: true } : {}),
+        };
+
+        const pairs: [number, number][] = [];
+        for (let p = 0; p < 9; p++) {
+          pairs.push([rng.int(0, 15), rng.int(0, 15)]);
+        }
+
+        for (const A of [-50, -7, 0, 5, 42]) {
+          for (const [s, t] of pairs) {
+            expect(evalModel(model, s, t, A)).toBe(evalByStructIndep(st, idx, model, s, t, A));
+          }
+        }
+
+        const hasA = c1.value === 'A' || c2.value === 'A' || c3.value === 'A';
+        for (const lang of LANGUAGES) {
+          const cond = formatCondition(model, lang);
+          expect(areParensBalanced(cond)).toBe(true);
+          expect(cond).toContain(langTokens[lang][logicalOp]);
+          expect(cond).toContain(langTokens[lang][op2]);
+          const prog = renderProgram(model, lang);
+          if (hasA) expect(prog).toContain('A');
+
+          const c1f = formatClause(c1, lang);
+          const c2f = formatClause(c2, lang);
+          const c3f = formatClause(c3, lang);
+          const w1 = lang === 'Python' || lang === 'Паскаль' ? `(${c1f})` : c1f;
+          const w2 = lang === 'Python' || lang === 'Паскаль' ? `(${c2f})` : c2f;
+          const w3 = lang === 'Python' || lang === 'Паскаль' ? `(${c3f})` : c3f;
+          if (shape === 'left') {
+            expect(cond).toContain(`(${w1}${langTokens[lang][logicalOp]}${w2})`);
+          } else if (shape === 'right') {
+            expect(cond).toContain(`(${w2}${langTokens[lang][op2]}${w3})`);
+          }
+        }
+        expect(buildIfCondIndex(model, 'NO').startsWith('not (not (')).toBe(false);
+
+        const lines = buildBreakdownLines(model, pairs, 'YES', 3);
+        expect(lines.length).toBe(9);
+        for (let p = 0; p < 9; p++) {
+          const [s, t] = pairs[p];
+          const expWord = evalModel(model, s, t, 3) ? 'истина' : 'ложь';
+          expect(lines[p].endsWith(`→ ${expWord}`)).toBe(true);
+        }
+        const notes = buildOperatorNotes(model);
+        const hasParenNote = notes.some((n) => n.includes('Скобки задают порядок'));
+        expect(hasParenNote).toBe(shape === 'left' || shape === 'right');
+
+        let expCov = true;
+        for (const cl of [c1, c2, c3]) {
+          const cnt = pairs.filter(([s, t]) => evalClauseIndep(cl, s, t, 3)).length;
+          if (cnt === 0 || cnt === 9) expCov = false;
+        }
+        expect(hasBranchCoverage(model, pairs, 3)).toBe(expCov);
+
+        let expSig = true;
+        for (let ci = 0; ci < 3; ci++) {
+          const flp: ProgramModel =
+            ci === 0
+              ? { ...model, clause1: { ...c1, negate: !c1.negate } }
+              : ci === 1
+                ? { ...model, clause2: { ...c2, negate: !c2.negate } }
+                : { ...model, clause3: { ...c3, negate: !c3.negate } };
+          const changes = pairs.some(
+            ([s, t]) =>
+              evalByStructIndep(st, idx, model, s, t, 3) !==
+              evalByStructIndep(st, idx, flp, s, t, 3)
+          );
+          if (!changes) {
+            expSig = false;
+            break;
+          }
+        }
+        expect(hasClauseSignificance(model, pairs, 3)).toBe(expSig);
+
+        if (idx < 3) {
+          const gotCls = classifyPairsByA(model, pairs, 'YES');
+          expect(
+            gotCls.alwaysMatches.length + gotCls.neverMatches.length + gotCls.dependsOnA.length
+          ).toBe(9);
+        }
+      }
+    }
+  });
+});
+
+describe('task6 stage B8b three clauses in Level 3', () => {
+  it('generates three-clause models in 0.20..0.50 of L3 tasks, verifies 1 A clause, eligible omitParens, 5 languages, and brute-force answers over 30 seeds (<= 4s)', () => {
+    const evalClauseIndep = (c: Clause, s: number, t: number, A: number): boolean => {
+      let lhs = c.variable === 's' ? s : t;
+      if (c.arith) {
+        const m =
+          typeof c.arith.operand === 'number'
+            ? c.arith.operand
+            : c.arith.operand === 's'
+              ? s
+              : t;
+        if (m === 0) return false;
+        lhs = c.arith.op === '%' ? ((lhs % m) + m) % m : Math.floor(lhs / m);
+      }
+      const rhs = c.mul
+        ? c.mul.k * (c.variable === 's' ? t : s)
+        : typeof c.value === 'number'
+          ? c.value
+          : c.value === 'A'
+            ? A
+            : c.value === 's'
+              ? s
+              : t;
+      let res = false;
+      if (c.op === '>') res = lhs > rhs;
+      else if (c.op === '<') res = lhs < rhs;
+      else if (c.op === '>=') res = lhs >= rhs;
+      else if (c.op === '<=') res = lhs <= rhs;
+      else if (c.op === '==') res = lhs === rhs;
+      else res = lhs !== rhs;
+      return c.negate ? !res : res;
+    };
+
+    const evalModelIndep = (m: ProgramModel, s: number, t: number, A: number): boolean => {
+      const r1 = evalClauseIndep(m.clause1, s, t, A);
+      let r = r1;
+      if (m.clause2 && m.logicalOp) {
+        const r2 = evalClauseIndep(m.clause2, s, t, A);
+        if (m.clause3 && m.op2) {
+          const r3 = evalClauseIndep(m.clause3, s, t, A);
+          if (m.shape === 'right') {
+            const inner = m.op2 === 'or' ? r2 || r3 : r2 && r3;
+            r = m.logicalOp === 'or' ? r1 || inner : r1 && inner;
+          } else {
+            const inner = m.logicalOp === 'or' ? r1 || r2 : r1 && r2;
+            r = m.op2 === 'or' ? inner || r3 : inner && r3;
+          }
+        } else {
+          r = m.logicalOp === 'or' ? r1 || r2 : r1 && r2;
+        }
+      }
+      return m.negate ? !r : r;
+    };
+
+    const langTokens: Record<(typeof LANGUAGES)[number], { and: string; or: string }> = {
+      Python: { and: ' and ', or: ' or ' },
+      Паскаль: { and: ' and ', or: ' or ' },
+      Алгоритмический: { and: ' и ', or: ' или ' },
+      Бейсик: { and: ' AND ', or: ' OR ' },
+      'С++': { and: ' && ', or: ' || ' },
+    };
+
+    let threeCount = 0;
+    let omittedCount = 0;
+    let keptEligibleCount = 0;
+    const N_SEEDS = 30;
+
+    for (let i = 0; i < N_SEEDS; i++) {
+      const data = task6.generate(3, makeRng(hashSeed(`audit-l3-${i}`)));
+      const m: ProgramModel = data.model;
+      const clauses = [m.clause1, ...(m.clause2 ? [m.clause2] : []), ...(m.clause3 ? [m.clause3] : [])];
+      const aCount = clauses.filter((c) => c.value === 'A').length;
+      expect(aCount).toBe(1);
+
+      if (m.clause3) {
+        threeCount++;
+        expect(m.logicalOp).toBeDefined();
+        expect(m.op2).toBeDefined();
+
+        const eligibleOmit =
+          (m.shape === 'left' && m.logicalOp === 'and' && m.op2 === 'or') ||
+          (m.shape === 'right' && m.logicalOp === 'or' && m.op2 === 'and');
+        if (m.omitParens) {
+          expect(eligibleOmit).toBe(true);
+          omittedCount++;
+        } else if (eligibleOmit) {
+          keptEligibleCount++;
+        }
+
+        expect(data.hint).toContain(`Построчный разбор для A =`);
+        if (m.omitParens) {
+          expect(data.hint).toContain('И выполняется раньше ИЛИ');
+        }
+
+        for (const lang of LANGUAGES) {
+          const cond = formatCondition(m, lang);
+          expect(areParensBalanced(cond)).toBe(true);
+          expect(cond).toContain(langTokens[lang][m.logicalOp!]);
+          expect(cond).toContain(langTokens[lang][m.op2!]);
+        }
+      } else {
+        expect(m.omitParens).toBeFalsy();
+      }
+
+      const validAs: number[] = [];
+      for (let A = -200; A <= 200; A++) {
+        let matches = 0;
+        for (const [s, t] of data.pairs) {
+          const isYes = evalModelIndep(m, s, t, A);
+          if ((data.target === 'YES' && isYes) || (data.target === 'NO' && !isYes)) {
+            matches++;
+          }
+        }
+        if (matches === data.N) validAs.push(A);
+      }
+
+      const expectedAns =
+        data.questionType === 'count'
+          ? String(validAs.length)
+          : data.questionType === 'max'
+            ? String(Math.max(...validAs))
+            : String(Math.min(...validAs));
+      expect(String(data.correctAnswer)).toBe(expectedAns);
+    }
+
+    const threeShare = threeCount / N_SEEDS;
+    expect(threeShare).toBeGreaterThanOrEqual(0.20);
+    expect(threeShare).toBeLessThanOrEqual(0.50);
+    expect(omittedCount).toBeGreaterThan(0);
+    expect(keptEligibleCount).toBeGreaterThan(0);
   });
 });
 
