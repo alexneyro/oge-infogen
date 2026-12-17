@@ -1743,3 +1743,329 @@ describe('task6 stage B8e variable names', () => {
   });
 });
 
+describe('task6 stage B8z boundary pair planting', () => {
+  const isIneqOp = (op: ComparisonOp): boolean =>
+    op === '<' || op === '<=' || op === '>' || op === '>=';
+
+  const clauseHasExactBoundary = (c: Clause, pairs: [number, number][]): boolean => {
+    for (const [s, t] of pairs) {
+      let lhs = c.variable === 's' ? s : t;
+      if (c.arith) {
+        const div =
+          typeof c.arith.operand === 'number'
+            ? c.arith.operand
+            : c.arith.operand === 's'
+              ? s
+              : t;
+        if (div === 0) continue;
+        lhs = c.arith.op === '%' ? ((lhs % div) + div) % div : Math.floor(lhs / div);
+      }
+      const rhs = c.mul
+        ? c.mul.k * (c.variable === 's' ? t : s)
+        : typeof c.value === 'number'
+          ? c.value
+          : c.value === 's'
+            ? s
+            : t;
+      if (lhs === rhs) return true;
+    }
+    return false;
+  };
+
+  const bruteForceAnswer = (
+    model: ProgramModel,
+    pairs: [number, number][],
+    target: 'YES' | 'NO',
+    questionType: 'count' | 'max' | 'min',
+    N: number
+  ): { answer: string; refA: number } => {
+    const wantYes = target === 'YES';
+    const validAs: number[] = [];
+    for (let A = -200; A <= 200; A++) {
+      let m = 0;
+      for (const [s, t] of pairs) {
+        if (evalModel(model, s, t, A) === wantYes) m++;
+      }
+      if (m === N) validAs.push(A);
+    }
+    expect(validAs.length).toBeGreaterThan(0);
+    if (questionType === 'count') {
+      return { answer: String(validAs.length), refA: validAs[0] };
+    }
+    if (questionType === 'max') {
+      const mx = validAs[validAs.length - 1];
+      return { answer: String(mx), refA: mx };
+    }
+    const mn = validAs[0];
+    return { answer: String(mn), refA: mn };
+  };
+
+  const checkCommonInvariants = (
+    level: 1 | 2 | 3,
+    model: ProgramModel,
+    pairs: [number, number][],
+    refA: number
+  ) => {
+    expect(pairs.length).toBe(9);
+    expect(hasBranchCoverage(model, pairs, refA)).toBe(true);
+    const clauses = [model.clause1, model.clause2, model.clause3].filter(
+      (c): c is Clause => Boolean(c)
+    );
+    const maxCoord = level === 2 ? 22 : 20;
+    for (const [s, t] of pairs) {
+      expect(s).toBeGreaterThanOrEqual(-10);
+      expect(s).toBeLessThanOrEqual(maxCoord);
+      expect(t).toBeGreaterThanOrEqual(-10);
+      expect(t).toBeLessThanOrEqual(maxCoord);
+    }
+    for (const c of clauses) {
+      if (c.arith) {
+        for (const [s, t] of pairs) {
+          expect(c.variable === 's' ? s : t).toBeGreaterThanOrEqual(0);
+          const div =
+            typeof c.arith.operand === 'number'
+              ? c.arith.operand
+              : c.arith.operand === 's'
+                ? s
+                : t;
+          expect(div).toBeGreaterThan(0);
+        }
+      }
+      if (level === 1 && (c.op === '==' || c.op === '!=')) {
+        const eqClause: Clause = { ...c, op: '==', negate: false };
+        let cnt = 0;
+        for (const [s, t] of pairs) {
+          if (evalClause(eqClause, s, t, 0)) cnt++;
+        }
+        expect(cnt).toBeGreaterThanOrEqual(3);
+        expect(cnt).toBeLessThanOrEqual(5);
+      }
+    }
+  };
+
+  it('plants exact lhs == rhs boundary pairs and preserves all invariants across 100 L1 + 100 L2 + 100 L3 seeds <= 3s', () => {
+    const t0 = performance.now();
+
+    const thresholds: Record<1 | 2 | 3, number> = {
+      1: 0.85, // measured 2d: 95.8%
+      2: 0.90, // measured 2d: 98.4%
+      3: 0.72, // measured 2d: 85.5%
+    };
+
+    for (const level of [1, 2, 3] as const) {
+      let withIneq = 0;
+      let allExact = 0;
+
+      for (let i = 0; i < 100; i++) {
+        const d = task6.generate(level, makeRng(hashSeed(`t6-b8z-l${level}-${i}`)));
+        const model = d.model as ProgramModel;
+        const pairs = d.pairs as [number, number][];
+        const clauses = [model.clause1, model.clause2, model.clause3].filter(
+          (c): c is Clause => Boolean(c)
+        );
+        const nonAIneq = clauses.filter((c) => c.value !== 'A' && isIneqOp(c.op));
+        if (nonAIneq.length > 0) {
+          withIneq++;
+          if (nonAIneq.every((c) => clauseHasExactBoundary(c, pairs))) {
+            allExact++;
+          }
+        }
+
+        if (level === 1) {
+          const wantYes = d.target === 'YES';
+          let matches = 0;
+          for (const [s, t] of pairs) {
+            if (evalModel(model, s, t, 0) === wantYes) matches++;
+          }
+          expect(d.correctAnswer).toBe(String(matches));
+          checkCommonInvariants(1, model, pairs, 0);
+        } else {
+          const solved = bruteForceAnswer(
+            model,
+            pairs,
+            d.target as 'YES' | 'NO',
+            d.questionType as 'count' | 'max' | 'min',
+            d.N as number
+          );
+          expect(d.correctAnswer).toBe(solved.answer);
+          checkCommonInvariants(level, model, pairs, solved.refA);
+          if (level === 3) {
+            expect(hasClauseSignificance(model, pairs, solved.refA)).toBe(true);
+          }
+        }
+      }
+
+      const share = allExact / withIneq;
+      expect(share).toBeGreaterThanOrEqual(thresholds[level]);
+    }
+
+    expect(performance.now() - t0).toBeLessThanOrEqual(3000);
+  });
+});
+
+describe('task6 stage B8i no negative answers in Level 2', () => {
+  const evalCmp = (lhs: number, op: ComparisonOp, rhs: number): boolean => {
+    switch (op) {
+      case '>': return lhs > rhs;
+      case '<': return lhs < rhs;
+      case '>=': return lhs >= rhs;
+      case '<=': return lhs <= rhs;
+      case '==': return lhs === rhs;
+      case '!=': return lhs !== rhs;
+    }
+  };
+
+  it('produces zero negative answers across 300 L2 seeds, matches independent A brute force, keeps negative pairs >= 0.65', () => {
+    const TOTAL = 300;
+    let negPairTasks = 0;
+
+    for (let i = 0; i < TOTAL; i++) {
+      const d = task6.generate(2, makeRng(hashSeed(`t6-b8i-${i}`)));
+      const ansNum = Number(d.correctAnswer);
+      expect(Number.isInteger(ansNum)).toBe(true);
+      expect(ansNum).toBeGreaterThanOrEqual(0);
+      if (d.questionType === 'count') {
+        expect(ansNum).toBeGreaterThanOrEqual(0);
+      }
+
+      const pairs = d.pairs as [number, number][];
+      if (pairs.some(([s, t]) => s < 0 || t < 0)) {
+        negPairTasks++;
+      }
+
+      const m = d.model as ProgramModel;
+      const aIsFirst = m.clause1.value === 'A';
+      const cA = aIsFirst ? m.clause1 : m.clause2!;
+      const cConst = aIsFirst ? m.clause2! : m.clause1;
+      const isOr = m.logicalOp === 'or';
+      const mNeg = Boolean(m.negate);
+      const aNeg = Boolean(cA.negate);
+      const wantYes = d.target === 'YES';
+
+      const constVals = pairs.map(([s, t]) => evalClause(cConst, s, t, 0));
+      const aLhsVals = pairs.map(([s, t]) => (cA.variable === 's' ? s : t));
+
+      const validAs: number[] = [];
+      for (let A = -200; A <= 200; A++) {
+        let matches = 0;
+        for (let p = 0; p < 9; p++) {
+          let ra = evalCmp(aLhsVals[p], cA.op, A);
+          if (aNeg) ra = !ra;
+          const rb = constVals[p];
+          let res = isOr ? (aIsFirst ? ra || rb : rb || ra) : (aIsFirst ? ra && rb : rb && ra);
+          if (mNeg) res = !res;
+          if (res === wantYes) matches++;
+        }
+        if (matches === d.N) validAs.push(A);
+      }
+      expect(validAs.length).toBeGreaterThan(0);
+
+      let expectedAns = '';
+      if (d.questionType === 'count') expectedAns = String(validAs.length);
+      else if (d.questionType === 'max') expectedAns = String(validAs[validAs.length - 1]);
+      else expectedAns = String(validAs[0]);
+
+      expect(d.correctAnswer).toBe(expectedAns);
+    }
+
+    expect(negPairTasks / TOTAL).toBeGreaterThanOrEqual(0.65);
+  });
+});
+
+describe('task6 stage B8k unique pairs', () => {
+  const evalClauseIndep = (c: Clause, s: number, t: number, A: number): boolean => {
+    let lhs = c.variable === 's' ? s : t;
+    if (c.arith) {
+      const m =
+        typeof c.arith.operand === 'number'
+          ? c.arith.operand
+          : c.arith.operand === 's'
+            ? s
+            : t;
+      if (m === 0) return false;
+      lhs = c.arith.op === '%' ? ((lhs % m) + m) % m : Math.floor(lhs / m);
+    }
+    const rhs = c.mul
+      ? c.mul.k * (c.variable === 's' ? t : s)
+      : typeof c.value === 'number'
+        ? c.value
+        : c.value === 'A'
+          ? A
+          : c.value === 's'
+            ? s
+            : t;
+    let res = false;
+    if (c.op === '>') res = lhs > rhs;
+    else if (c.op === '<') res = lhs < rhs;
+    else if (c.op === '>=') res = lhs >= rhs;
+    else if (c.op === '<=') res = lhs <= rhs;
+    else if (c.op === '==') res = lhs === rhs;
+    else res = lhs !== rhs;
+    return c.negate ? !res : res;
+  };
+
+  const evalModelIndep = (m: ProgramModel, s: number, t: number, A: number): boolean => {
+    const r1 = evalClauseIndep(m.clause1, s, t, A);
+    let r = r1;
+    if (m.clause2 && m.logicalOp) {
+      const r2 = evalClauseIndep(m.clause2, s, t, A);
+      if (m.clause3 && m.op2) {
+        const r3 = evalClauseIndep(m.clause3, s, t, A);
+        if (m.shape === 'right') {
+          const inner = m.op2 === 'or' ? r2 || r3 : r2 && r3;
+          r = m.logicalOp === 'or' ? r1 || inner : r1 && inner;
+        } else {
+          const inner = m.logicalOp === 'or' ? r1 || r2 : r1 && r2;
+          r = m.op2 === 'or' ? inner || r3 : inner && r3;
+        }
+      } else {
+        r = m.logicalOp === 'or' ? r1 || r2 : r1 && r2;
+      }
+    }
+    return m.negate ? !r : r;
+  };
+
+  it('guarantees all 9 pairs are pairwise distinct and match independent brute force across 100 L1, 100 L2, and 100 L3 seeds', () => {
+    for (const level of [1, 2, 3] as const) {
+      for (let i = 0; i < 100; i++) {
+        const d = task6.generate(level, makeRng(hashSeed(`t6-b8k-l${level}-${i}`)));
+        const pairs = d.pairs as [number, number][];
+        expect(pairs.length).toBe(9);
+        const uniq = new Set(pairs.map(([s, t]) => `${s},${t}`));
+        expect(uniq.size).toBe(9);
+
+        const m = d.model as ProgramModel;
+        if (level === 1) {
+          let yesCnt = 0;
+          for (const [s, t] of pairs) {
+            if (evalModelIndep(m, s, t, 0)) yesCnt++;
+          }
+          const expectedAns = d.target === 'YES' ? yesCnt : pairs.length - yesCnt;
+          expect(String(d.correctAnswer)).toBe(String(expectedAns));
+        } else {
+          const validAs: number[] = [];
+          for (let A = -200; A <= 200; A++) {
+            let matches = 0;
+            for (const [s, t] of pairs) {
+              const isYes = evalModelIndep(m, s, t, A);
+              if ((d.target === 'YES' && isYes) || (d.target === 'NO' && !isYes)) {
+                matches++;
+              }
+            }
+            if (matches === d.N) validAs.push(A);
+          }
+          expect(validAs.length).toBeGreaterThan(0);
+          const expectedAns =
+            d.questionType === 'count'
+              ? String(validAs.length)
+              : d.questionType === 'max'
+                ? String(validAs[validAs.length - 1])
+                : String(validAs[0]);
+          expect(String(d.correctAnswer)).toBe(expectedAns);
+        }
+      }
+    }
+  });
+});
+
+

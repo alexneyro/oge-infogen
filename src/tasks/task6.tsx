@@ -1194,6 +1194,380 @@ function hasDegenerateGroupFast(
   return true;
 }
 
+export interface BoundaryPlantStats {
+  applied: number;
+  skippedNoLhs: number;
+  skippedInvariant: number;
+  skippedIndist: number;
+}
+
+export function emptyPlantStats(): BoundaryPlantStats {
+  return {
+    applied: 0,
+    skippedNoLhs: 0,
+    skippedInvariant: 0,
+    skippedIndist: 0,
+  };
+}
+
+function flipM1Op(op: ComparisonOp): ComparisonOp | null {
+  switch (op) {
+    case '<': return '<=';
+    case '<=': return '<';
+    case '>': return '>=';
+    case '>=': return '>';
+    default: return null;
+  }
+}
+
+function hasDegenerateGroupOnPairs(
+  model: ProgramModel,
+  pairs: ReadonlyArray<[number, number]>
+): boolean {
+  if (!model.clause3 || !model.clause2 || !model.logicalOp || !model.op2) return false;
+  if (model.shape !== 'left' && model.shape !== 'right') return false;
+  const isRight = model.shape === 'right';
+  const gA = isRight ? model.clause2 : model.clause1;
+  const gB = isRight ? model.clause3 : model.clause2;
+  const gOpOr = (isRight ? model.op2 : model.logicalOp) === 'or';
+  const aIsFirst = isSimpleAClause(gA);
+  const aIsSecond = isSimpleAClause(gB);
+
+  if (!aIsFirst && !aIsSecond) {
+    const first = gOpOr
+      ? evalClause(gA, pairs[0][0], pairs[0][1], 0) || evalClause(gB, pairs[0][0], pairs[0][1], 0)
+      : evalClause(gA, pairs[0][0], pairs[0][1], 0) && evalClause(gB, pairs[0][0], pairs[0][1], 0);
+    for (let p = 1; p < pairs.length; p++) {
+      const s = pairs[p][0];
+      const t = pairs[p][1];
+      const v = gOpOr
+        ? evalClause(gA, s, t, 0) || evalClause(gB, s, t, 0)
+        : evalClause(gA, s, t, 0) && evalClause(gB, s, t, 0);
+      if (v !== first) return false;
+    }
+    return true;
+  }
+
+  const aClause = aIsFirst ? gA : gB;
+  const fixedClause = aIsFirst ? gB : gA;
+  const aOpRaw = opToCmpCode(aClause.op);
+  const aNeg = aClause.negate === true;
+  let firstVal: boolean | null = null;
+
+  for (let p = 0; p < pairs.length; p++) {
+    const s = pairs[p][0];
+    const t = pairs[p][1];
+    const f = evalClause(fixedClause, s, t, 0);
+    const zd = isClauseZeroDiv(aClause, s, t);
+    const lhs = zd ? 0 : precomputeClauseLhsRaw(aClause, s, t);
+    for (let A = -200; A <= 200; A++) {
+      const ra = zd ? false : (aNeg ? !evalCmpCode(lhs, aOpRaw, A) : evalCmpCode(lhs, aOpRaw, A));
+      const v = gOpOr ? (f || ra) : (f && ra);
+      if (firstVal === null) firstVal = v;
+      else if (v !== firstVal) return false;
+    }
+  }
+  return true;
+}
+
+interface PlantBoundaryParams {
+  level: 1 | 2 | 3;
+  model: ProgramModel;
+  pairs: [number, number][];
+  target: 'YES' | 'NO';
+  sMin: number;
+  sMax: number;
+  tMin: number;
+  tMax: number;
+  N?: number;
+  questionType?: Level2QuestionType;
+  requireWide?: boolean;
+  validAs?: number[];
+  correctAnswer: string;
+  refA?: number;
+  stats?: BoundaryPlantStats;
+}
+
+interface PlantBoundaryResult {
+  pairs: [number, number][];
+  validAs?: number[];
+  correctAnswer: string;
+  refA: number;
+  plantedCount: number;
+}
+
+function clauseLhsRhsForPlant(
+  c: Clause,
+  s: number,
+  t: number
+): { lhs: number; rhs: number } | null {
+  if (isClauseZeroDiv(c, s, t)) return null;
+  const lhs = precomputeClauseLhsRaw(c, s, t);
+  let rhs: number;
+  if (c.mul) {
+    rhs = c.mul.k * (c.variable === 's' ? t : s);
+  } else if (typeof c.value === 'number') {
+    rhs = c.value;
+  } else {
+    rhs = c.value === 's' ? s : t;
+  }
+  return { lhs, rhs };
+}
+
+function plantBoundaryPairs(params: PlantBoundaryParams): PlantBoundaryResult {
+  const {
+    level,
+    model,
+    pairs,
+    target,
+    sMin,
+    sMax,
+    tMin,
+    tMax,
+    N,
+    questionType,
+    requireWide,
+    stats,
+  } = params;
+
+  const curPairs: [number, number][] = pairs.map((p): [number, number] => [p[0], p[1]]);
+  let curValidAs = params.validAs;
+  let curAns = params.correctAnswer;
+  let curRefA = params.refA ?? 0;
+  let plantedCount = 0;
+  let usedMask = 0;
+
+  const clauses = getModelClauses(model);
+  const validAsBuf1: number[] = [];
+  const validAsBuf2: number[] = [];
+  const wantYes = target === 'YES';
+
+  const l1EqClauses =
+    level === 1
+      ? clauses.filter((ec) => ec.op === '==' || ec.op === '!=')
+      : [];
+
+  for (let ci = 0; ci < clauses.length; ci++) {
+    if (plantedCount >= 2) break;
+    const cl = clauses[ci];
+    if (cl.value === 'A') continue;
+    const m1Op = flipM1Op(cl.op);
+    if (!m1Op) continue;
+
+    let hasBoundary = false;
+    for (let i = 0; i < curPairs.length; i++) {
+      const lr = clauseLhsRhsForPlant(cl, curPairs[i][0], curPairs[i][1]);
+      if (lr && lr.lhs === lr.rhs) {
+        hasBoundary = true;
+        break;
+      }
+    }
+    if (hasBoundary) continue;
+
+    const mutClause: Clause = { ...cl, op: m1Op };
+    const mutModel: ProgramModel = {
+      ...model,
+      clause1: ci === 0 ? mutClause : model.clause1,
+      clause2: model.clause2 ? (ci === 1 ? mutClause : model.clause2) : undefined,
+      clause3: model.clause3 ? (ci === 2 ? mutClause : model.clause3) : undefined,
+    };
+
+    const isVarS = cl.variable === 's';
+    const vMin = isVarS ? sMin : tMin;
+    const vMax = isVarS ? sMax : tMax;
+
+    let sawLhs = false;
+    let sawValidInv = false;
+    let clausePlanted = false;
+
+    for (let idx = 0; idx < curPairs.length; idx++) {
+      if ((usedMask & (1 << idx)) !== 0) continue;
+      const origS = curPairs[idx][0];
+      const origT = curPairs[idx][1];
+      const origV = isVarS ? origS : origT;
+      const fixedV = isVarS ? origT : origS;
+
+      let bestV: number | null = null;
+      if (!cl.arith) {
+        let targetV: number | null = null;
+        if (cl.mul) {
+          targetV = cl.mul.k * fixedV;
+        } else if (typeof cl.value === 'number') {
+          targetV = cl.value;
+        } else if (cl.value === 's' || cl.value === 't') {
+          if (cl.value !== cl.variable) targetV = fixedV;
+        }
+        if (targetV !== null && targetV >= vMin && targetV <= vMax) {
+          bestV = targetV;
+        }
+      } else {
+        let bestDist = Infinity;
+        for (let x = vMin; x <= vMax; x++) {
+          const cs = isVarS ? x : fixedV;
+          const ct = isVarS ? fixedV : x;
+          const lr = clauseLhsRhsForPlant(cl, cs, ct);
+          if (lr && lr.lhs === lr.rhs) {
+            const d = Math.abs(x - origV);
+            if (bestV === null || d < bestDist || (d === bestDist && x < bestV)) {
+              bestV = x;
+              bestDist = d;
+            }
+          }
+        }
+      }
+
+      if (bestV === null) continue;
+      sawLhs = true;
+
+      const candS = isVarS ? bestV : origS;
+      const candT = isVarS ? origT : bestV;
+      curPairs[idx] = [candS, candT];
+
+      let invOk = true;
+      let candAns = '';
+      let candRefA = 0;
+
+      if (level === 1) {
+        // L1 invariant 1: equality 3..5 rule for every ==/!= clause (including s == t)
+        for (let ei = 0; ei < l1EqClauses.length; ei++) {
+          const eqCl: Clause = { ...l1EqClauses[ei], op: '==', negate: false };
+          let eqCnt = 0;
+          for (let p = 0; p < curPairs.length; p++) {
+            if (evalClause(eqCl, curPairs[p][0], curPairs[p][1], 0)) eqCnt++;
+          }
+          if (eqCnt < 3 || eqCnt > 5) {
+            invOk = false;
+            break;
+          }
+        }
+        // L1 invariant 2: branch coverage
+        if (invOk && !hasBranchCoverage(model, curPairs, 0)) {
+          invOk = false;
+        }
+        // L1 invariant 3: non-degenerate target count
+        if (invOk) {
+          let yesCnt = 0;
+          for (let p = 0; p < curPairs.length; p++) {
+            if (evalModel(model, curPairs[p][0], curPairs[p][1], 0)) yesCnt++;
+          }
+          const noCnt = curPairs.length - yesCnt;
+          const tc = wantYes ? yesCnt : noCnt;
+          if (yesCnt === 0 || noCnt === 0 || tc === 0) {
+            invOk = false;
+          } else {
+            candAns = String(tc);
+          }
+        }
+      } else {
+        collectValidAsFast(model, curPairs, target, N!, validAsBuf1);
+        const vLen = validAsBuf1.length;
+        if (vLen === 0 || (level === 3 && requireWide && vLen < 2)) {
+          invOk = false;
+        } else {
+          const minAVal = validAsBuf1[0];
+          const maxAVal = validAsBuf1[vLen - 1];
+          const incMin = minAVal === -200;
+          const incMax = maxAVal === 200;
+
+          if (questionType === 'count') {
+            if (incMin || incMax || vLen < 1 || vLen > 10) invOk = false;
+            else {
+              candAns = String(vLen);
+              candRefA = minAVal;
+            }
+          } else if (questionType === 'max') {
+            if (incMax) invOk = false;
+            else {
+              candAns = String(maxAVal);
+              candRefA = maxAVal;
+            }
+          } else {
+            if (incMin) invOk = false;
+            else {
+              candAns = String(minAVal);
+              candRefA = minAVal;
+            }
+          }
+
+          if (invOk && !hasBranchCoverage(model, curPairs, candRefA)) {
+            invOk = false;
+          }
+          if (invOk && level === 3) {
+            if (!hasClauseSignificance(model, curPairs, candRefA)) {
+              invOk = false;
+            } else if (
+              model.clause3 &&
+              (model.shape === 'left' || model.shape === 'right') &&
+              hasDegenerateGroupOnPairs(model, curPairs)
+            ) {
+              invOk = false;
+            }
+          }
+        }
+      }
+
+      if (!invOk) {
+        curPairs[idx] = [origS, origT];
+        continue;
+      }
+      sawValidInv = true;
+
+      let mutDistinguishable = false;
+      if (level === 1) {
+        let mutYes = 0;
+        for (let p = 0; p < curPairs.length; p++) {
+          if (evalModel(mutModel, curPairs[p][0], curPairs[p][1], 0)) mutYes++;
+        }
+        const mutTc = wantYes ? mutYes : curPairs.length - mutYes;
+        mutDistinguishable = String(mutTc) !== candAns;
+      } else {
+        collectValidAsFast(mutModel, curPairs, target, N!, validAsBuf2);
+        if (validAsBuf2.length === 0) {
+          mutDistinguishable = true;
+        } else {
+          const mutAns =
+            questionType === 'count'
+              ? String(validAsBuf2.length)
+              : questionType === 'max'
+                ? String(validAsBuf2[validAsBuf2.length - 1])
+                : String(validAsBuf2[0]);
+          mutDistinguishable = mutAns !== candAns;
+        }
+      }
+
+      if (!mutDistinguishable) {
+        curPairs[idx] = [origS, origT];
+        continue;
+      }
+
+      usedMask |= 1 << idx;
+      curAns = candAns;
+      curRefA = candRefA;
+      if (level !== 1) {
+        curValidAs = validAsBuf1.slice();
+      }
+      plantedCount++;
+      clausePlanted = true;
+      if (stats) stats.applied++;
+      break;
+    }
+
+    if (!clausePlanted && stats) {
+      if (!sawLhs) stats.skippedNoLhs++;
+      else if (!sawValidInv) stats.skippedInvariant++;
+      else stats.skippedIndist++;
+    }
+  }
+
+  return {
+    pairs: curPairs,
+    validAs: curValidAs,
+    correctAnswer: curAns,
+    refA: curRefA,
+    plantedCount,
+  };
+}
+
 export function buildOperatorNotes(model: ProgramModel): string[] {
   const notes: string[] = [];
   for (const c of getModelClauses(model)) {
@@ -1418,6 +1792,17 @@ const makeArithClauseL1 = (varName: 's' | 't', rng: RNG): Clause => {
   }
 };
 
+function hasDuplicatePairs(pairs: [number, number][]): boolean {
+  for (let i = 0; i < pairs.length; i++) {
+    const si = pairs[i][0];
+    const ti = pairs[i][1];
+    for (let j = i + 1; j < pairs.length; j++) {
+      if (pairs[j][0] === si && pairs[j][1] === ti) return true;
+    }
+  }
+  return false;
+}
+
 export interface L1RejectStats {
   attempts: number;
   redundant: number;
@@ -1425,7 +1810,9 @@ export interface L1RejectStats {
   eqRule: number;
   coverage: number;
   allSameTarget: number;
+  duplicatePairs: number;
   accepted: number;
+  plantStats: BoundaryPlantStats;
 }
 
 const generateLevel1Core = (rng: RNG, stats?: L1RejectStats) => {
@@ -1659,6 +2046,31 @@ const generateLevel1Core = (rng: RNG, stats?: L1RejectStats) => {
       targetCount = target === 'YES' ? yesCount : noCount;
 
       if (yesCount > 0 && noCount > 0 && targetCount > 0) {
+        const attemptPlantStats = stats ? emptyPlantStats() : undefined;
+        const planted = plantBoundaryPairs({
+          level: 1,
+          model,
+          pairs,
+          target,
+          sMin,
+          sMax,
+          tMin,
+          tMax,
+          correctAnswer: String(targetCount),
+          stats: attemptPlantStats,
+        });
+        if (hasDuplicatePairs(planted.pairs)) {
+          if (stats) stats.duplicatePairs++;
+          continue;
+        }
+        if (stats && attemptPlantStats) {
+          stats.plantStats.applied += attemptPlantStats.applied;
+          stats.plantStats.skippedNoLhs += attemptPlantStats.skippedNoLhs;
+          stats.plantStats.skippedInvariant += attemptPlantStats.skippedInvariant;
+          stats.plantStats.skippedIndist += attemptPlantStats.skippedIndist;
+        }
+        pairs = planted.pairs;
+        targetCount = Number(planted.correctAnswer);
         if (stats) stats.accepted++;
         validPairsFound = true;
         break;
@@ -1781,7 +2193,9 @@ export function generateLevel1WithStats(rng: RNG) {
     eqRule: 0,
     coverage: 0,
     allSameTarget: 0,
+    duplicatePairs: 0,
     accepted: 0,
+    plantStats: emptyPlantStats(),
   };
   const data = generateLevel1Core(rng, stats);
   return { data, stats };
@@ -1791,7 +2205,15 @@ const generateLevel1 = (rng: RNG) => generateLevel1Core(rng);
 
 type Level2QuestionType = 'count' | 'max' | 'min';
 
-const generateLevel2 = (rng: RNG) => {
+export interface L2GenStats {
+  attempts: number;
+  pairChecks: number;
+  negativeAnswer: number;
+  duplicatePairs: number;
+  plantStats: BoundaryPlantStats;
+}
+
+const generateLevel2Core = (rng: RNG, stats?: L2GenStats) => {
   const ops: ComparisonOp[] = ['>', '<', '>=', '<='];
   const logicalOps: LogicalOp[] = ['or', 'and'];
   const questionTypes: Level2QuestionType[] = ['count', 'max', 'min'];
@@ -1807,6 +2229,7 @@ const generateLevel2 = (rng: RNG) => {
   let attempts = 0;
   while (attempts < 300) {
     attempts++;
+    if (stats) stats.attempts++;
 
     const useConstArith = rng.next() < 0.20;
     const aInSecondClause = rng.next() < 0.7;
@@ -1864,6 +2287,7 @@ const generateLevel2 = (rng: RNG) => {
 
     while (pairAttempts < 50) {
       pairAttempts++;
+      if (stats) stats.pairChecks++;
 
       pairs = [];
       for (let i = 0; i < 9; i++) {
@@ -1941,7 +2365,45 @@ const generateLevel2 = (rng: RNG) => {
       if (c1TrueCount === 0 || c1TrueCount === 9) continue;
       if (model.clause2 && (c2TrueCount === 0 || c2TrueCount === 9)) continue;
 
-      correctAnswer = currentAns;
+      const sMin = hasArith && constVar === 's' ? 0 : (useNegatives ? -10 : 1);
+      const sMax = hasArith && constVar === 's' ? 20 : (useNegatives ? 15 : 22);
+      const tMin = hasArith && constVar === 't' ? 0 : (useNegatives ? -10 : 1);
+      const tMax = hasArith && constVar === 't' ? 20 : (useNegatives ? 15 : 22);
+
+      const attemptPlantStats = stats ? emptyPlantStats() : undefined;
+      const planted = plantBoundaryPairs({
+        level: 2,
+        model,
+        pairs,
+        target,
+        sMin,
+        sMax,
+        tMin,
+        tMax,
+        N,
+        questionType,
+        validAs,
+        correctAnswer: currentAns,
+        refA,
+        stats: attemptPlantStats,
+      });
+      if ((questionType === 'max' || questionType === 'min') && Number(planted.correctAnswer) < 0) {
+        if (stats) stats.negativeAnswer++;
+        continue;
+      }
+      if (hasDuplicatePairs(planted.pairs)) {
+        if (stats) stats.duplicatePairs++;
+        continue;
+      }
+      if (stats && attemptPlantStats) {
+        stats.plantStats.applied += attemptPlantStats.applied;
+        stats.plantStats.skippedNoLhs += attemptPlantStats.skippedNoLhs;
+        stats.plantStats.skippedInvariant += attemptPlantStats.skippedInvariant;
+        stats.plantStats.skippedIndist += attemptPlantStats.skippedIndist;
+      }
+      pairs = planted.pairs;
+      validAs = planted.validAs!;
+      correctAnswer = planted.correctAnswer;
       validModelPairsFound = true;
       break;
     }
@@ -2079,6 +2541,20 @@ print(result)`;
   };
 };
 
+export function generateLevel2WithStats(rng: RNG) {
+  const stats: L2GenStats = {
+    attempts: 0,
+    pairChecks: 0,
+    negativeAnswer: 0,
+    duplicatePairs: 0,
+    plantStats: emptyPlantStats(),
+  };
+  const data = generateLevel2Core(rng, stats);
+  return { data, stats };
+}
+
+const generateLevel2 = (rng: RNG) => generateLevel2Core(rng);
+
 const L3_WIDE_PROB = 0.75;
 export const L3_THREE_PROB = 0.35;
 
@@ -2091,6 +2567,7 @@ export interface L3RejectStats {
   coverage: number;
   significance: number;
   degenerateGroup: number;
+  duplicatePairs: number;
   accepted: number;
 }
 
@@ -2104,6 +2581,7 @@ export interface L3GenStats {
   rightOrAndTotal: number;
   rightOrAndEffectiveTrap: number;
   rightOrAndOmitted: number;
+  plantStats: BoundaryPlantStats;
 }
 
 function emptyRejectStats(): L3RejectStats {
@@ -2116,6 +2594,7 @@ function emptyRejectStats(): L3RejectStats {
     coverage: 0,
     significance: 0,
     degenerateGroup: 0,
+    duplicatePairs: 0,
     accepted: 0,
   };
 }
@@ -2371,6 +2850,11 @@ const generateLevel3Core = (rng: RNG, stats?: L3GenStats) => {
     const aOpRaw = opToCmpCode(aClause.op);
     const aNeg = aClause.negate === true;
 
+    const sMin = sIsDivisor ? 1 : (!sUnderArith && freeVarUseNegatives ? -10 : 0);
+    const sMax = sIsDivisor ? 15 : (!sUnderArith && freeVarUseNegatives ? 15 : 20);
+    const tMin = tIsDivisor ? 1 : (!tUnderArith && freeVarUseNegatives ? -10 : 0);
+    const tMax = tIsDivisor ? 15 : (!tUnderArith && freeVarUseNegatives ? 15 : 20);
+
     let pairAttempts = 0;
     let validModelPairsFound = false;
 
@@ -2620,11 +3104,40 @@ const generateLevel3Core = (rng: RNG, stats?: L3GenStats) => {
         continue;
       }
 
+      const rawPairs = Array.from({ length: 9 }, (_, idx): [number, number] => [ps[idx], pt[idx]]);
+      const attemptPlantStats = stats ? emptyPlantStats() : undefined;
+      const planted = plantBoundaryPairs({
+        level: 3,
+        model,
+        pairs: rawPairs,
+        target,
+        sMin,
+        sMax,
+        tMin,
+        tMax,
+        N,
+        questionType,
+        requireWide,
+        validAs: validAsBuf.slice(),
+        correctAnswer: currentAns,
+        refA,
+        stats: attemptPlantStats,
+      });
+      if (hasDuplicatePairs(planted.pairs)) {
+        if (bucket) bucket.duplicatePairs++;
+        continue;
+      }
+      if (stats && attemptPlantStats) {
+        stats.plantStats.applied += attemptPlantStats.applied;
+        stats.plantStats.skippedNoLhs += attemptPlantStats.skippedNoLhs;
+        stats.plantStats.skippedInvariant += attemptPlantStats.skippedInvariant;
+        stats.plantStats.skippedIndist += attemptPlantStats.skippedIndist;
+      }
       if (bucket) bucket.accepted++;
-      pairs = Array.from({ length: 9 }, (_, idx) => [ps[idx], pt[idx]]);
-      validAs = validAsBuf.slice();
-      correctAnswer = currentAns;
-      refAForExplain = refA;
+      pairs = planted.pairs;
+      validAs = planted.validAs!;
+      correctAnswer = planted.correctAnswer;
+      refAForExplain = planted.refA;
       validModelPairsFound = true;
       break;
     }
@@ -2824,6 +3337,7 @@ export function generateLevel3WithStats(rng: RNG) {
     rightOrAndTotal: 0,
     rightOrAndEffectiveTrap: 0,
     rightOrAndOmitted: 0,
+    plantStats: emptyPlantStats(),
   };
   const data = generateLevel3Core(rng, stats);
   return { data, stats };
