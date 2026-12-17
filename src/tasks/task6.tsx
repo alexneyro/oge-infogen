@@ -922,6 +922,237 @@ export function hasClauseSignificance(
   return sig1 && sig2 && sig3;
 }
 
+const R1_B1 = new Uint8Array(961);
+const R1_B2 = new Uint8Array(961);
+const R1_B3 = new Uint8Array(961);
+const R1_AFALSE = new Uint8Array(961);
+const R1_ATRUE = new Uint8Array(961);
+
+export function hasRedundantClauseOnGrid(model: ProgramModel): boolean {
+  if (!model.clause2 || !model.logicalOp) return false;
+  const c1 = model.clause1;
+  const c2 = model.clause2;
+  const c3 = model.clause3;
+  const isThree = Boolean(c3 && model.op2);
+  const op1Or = model.logicalOp === 'or';
+  const op2Or = model.op2 === 'or';
+  const isRight = model.shape === 'right';
+  const mNeg = model.negate === true;
+
+  const isA1 = isSimpleAClause(c1);
+  const isA2 = isSimpleAClause(c2);
+  const isA3 = isThree && isSimpleAClause(c3);
+  const aCount = (isA1 ? 1 : 0) + (isA2 ? 1 : 0) + (isA3 ? 1 : 0);
+
+  let sMin = -10;
+  let tMin = -10;
+  const checkArithBounds = (c: Clause): boolean => {
+    if (!c.arith) return true;
+    if (c.variable === 's') {
+      if (sMin < 0) sMin = 0;
+    } else if (tMin < 0) {
+      tMin = 0;
+    }
+    if (typeof c.arith.operand === 'number') {
+      if (c.arith.operand <= 0) return false;
+    } else if (c.arith.operand === 's') {
+      if (sMin < 1) sMin = 1;
+    } else {
+      if (tMin < 1) tMin = 1;
+    }
+    return true;
+  };
+  if (!checkArithBounds(c1) || !checkArithBounds(c2) || (isThree && !checkArithBounds(c3!))) {
+    return false;
+  }
+
+  // Fallback for >= 2 A-clauses (not generated in L1/L3, kept for completeness)
+  if (aCount >= 2) {
+    const k = isThree ? 3 : 2;
+    for (let idx = 0; idx < k; idx++) {
+      for (let pass = 0; pass < 2; pass++) {
+        const constVal = pass === 1;
+        let sameAll = true;
+        for (let s = sMin; s <= 20 && sameAll; s++) {
+          for (let t = tMin; t <= 20 && sameAll; t++) {
+            for (let A = -20; A <= 20; A++) {
+              const r1 = evalClause(c1, s, t, A);
+              const r2 = evalClause(c2, s, t, A);
+              const r3 = isThree ? evalClause(c3!, s, t, A) : false;
+              const orig = isThree
+                ? combine3Bools(op1Or, op2Or, isRight, mNeg, r1, r2, r3)
+                : combine2Bools(op1Or, mNeg, r1, r2);
+              const mod = isThree
+                ? combine3Bools(
+                    op1Or,
+                    op2Or,
+                    isRight,
+                    mNeg,
+                    idx === 0 ? constVal : r1,
+                    idx === 1 ? constVal : r2,
+                    idx === 2 ? constVal : r3
+                  )
+                : combine2Bools(
+                    op1Or,
+                    mNeg,
+                    idx === 0 ? constVal : r1,
+                    idx === 1 ? constVal : r2
+                  );
+              if (orig !== mod) {
+                sameAll = false;
+                break;
+              }
+            }
+          }
+        }
+        if (sameAll) return true;
+      }
+    }
+    return false;
+  }
+
+  let cnt = 0;
+  const aClause = isA1 ? c1 : isA2 ? c2 : isA3 ? c3! : null;
+  const aOp = aClause ? aClause.op : '>';
+  const aNeg = aClause ? aClause.negate === true : false;
+
+  for (let s = sMin; s <= 20; s++) {
+    for (let t = tMin; t <= 20; t++) {
+      if (!isA1) R1_B1[cnt] = evalClause(c1, s, t, 0) ? 1 : 0;
+      if (!isA2) R1_B2[cnt] = evalClause(c2, s, t, 0) ? 1 : 0;
+      if (isThree && !isA3) R1_B3[cnt] = evalClause(c3!, s, t, 0) ? 1 : 0;
+      if (aClause) {
+        const lhs = precomputeClauseLhsRaw(aClause, s, t);
+        let rt: boolean;
+        let rf: boolean;
+        switch (aOp) {
+          case '>': rt = lhs > -20; rf = lhs <= 20; break;
+          case '<': rt = lhs < 20; rf = lhs >= -20; break;
+          case '>=': rt = lhs >= -20; rf = lhs < 20; break;
+          case '<=': rt = lhs <= 20; rf = lhs > -20; break;
+          case '==': rt = lhs >= -20 && lhs <= 20; rf = true; break;
+          default: rt = true; rf = lhs >= -20 && lhs <= 20; break;
+        }
+        R1_ATRUE[cnt] = (aNeg ? rf : rt) ? 1 : 0;
+        R1_AFALSE[cnt] = (aNeg ? rt : rf) ? 1 : 0;
+      }
+      cnt++;
+    }
+  }
+
+  if (cnt === 0) return false;
+
+  let r0F = true;
+  let r0T = true;
+  let r1F = true;
+  let r1T = true;
+  let r2F = isThree;
+  let r2T = isThree;
+
+  if (aCount === 0) {
+    for (let k = 0; k < cnt; k++) {
+      const b1 = R1_B1[k] === 1;
+      const b2 = R1_B2[k] === 1;
+      if (!isThree) {
+        const orig = combine2Bools(op1Or, mNeg, b1, b2);
+        if (r0F && combine2Bools(op1Or, mNeg, false, b2) !== orig) r0F = false;
+        if (r0T && combine2Bools(op1Or, mNeg, true, b2) !== orig) r0T = false;
+        if (r1F && combine2Bools(op1Or, mNeg, b1, false) !== orig) r1F = false;
+        if (r1T && combine2Bools(op1Or, mNeg, b1, true) !== orig) r1T = false;
+        if (!(r0F || r0T || r1F || r1T)) return false;
+      } else {
+        const b3 = R1_B3[k] === 1;
+        const orig = combine3Bools(op1Or, op2Or, isRight, mNeg, b1, b2, b3);
+        if (r0F && combine3Bools(op1Or, op2Or, isRight, mNeg, false, b2, b3) !== orig) r0F = false;
+        if (r0T && combine3Bools(op1Or, op2Or, isRight, mNeg, true, b2, b3) !== orig) r0T = false;
+        if (r1F && combine3Bools(op1Or, op2Or, isRight, mNeg, b1, false, b3) !== orig) r1F = false;
+        if (r1T && combine3Bools(op1Or, op2Or, isRight, mNeg, b1, true, b3) !== orig) r1T = false;
+        if (r2F && combine3Bools(op1Or, op2Or, isRight, mNeg, b1, b2, false) !== orig) r2F = false;
+        if (r2T && combine3Bools(op1Or, op2Or, isRight, mNeg, b1, b2, true) !== orig) r2T = false;
+        if (!(r0F || r0T || r1F || r1T || r2F || r2T)) return false;
+      }
+    }
+  } else {
+    const aPos = isA1 ? 0 : isA2 ? 1 : 2;
+    for (let k = 0; k < cnt; k++) {
+      const cf = R1_AFALSE[k] === 1;
+      const ct = R1_ATRUE[k] === 1;
+      for (let pass = 0; pass < 2; pass++) {
+        const av = pass === 1;
+        if (av ? !ct : !cf) continue;
+        if (!isThree) {
+          const b1 = aPos === 0 ? av : R1_B1[k] === 1;
+          const b2 = aPos === 1 ? av : R1_B2[k] === 1;
+          const orig = combine2Bools(op1Or, mNeg, b1, b2);
+          if (r0F && combine2Bools(op1Or, mNeg, false, b2) !== orig) r0F = false;
+          if (r0T && combine2Bools(op1Or, mNeg, true, b2) !== orig) r0T = false;
+          if (r1F && combine2Bools(op1Or, mNeg, b1, false) !== orig) r1F = false;
+          if (r1T && combine2Bools(op1Or, mNeg, b1, true) !== orig) r1T = false;
+          if (!(r0F || r0T || r1F || r1T)) return false;
+        } else {
+          const b1 = aPos === 0 ? av : R1_B1[k] === 1;
+          const b2 = aPos === 1 ? av : R1_B2[k] === 1;
+          const b3 = aPos === 2 ? av : R1_B3[k] === 1;
+          const orig = combine3Bools(op1Or, op2Or, isRight, mNeg, b1, b2, b3);
+          if (r0F && combine3Bools(op1Or, op2Or, isRight, mNeg, false, b2, b3) !== orig) r0F = false;
+          if (r0T && combine3Bools(op1Or, op2Or, isRight, mNeg, true, b2, b3) !== orig) r0T = false;
+          if (r1F && combine3Bools(op1Or, op2Or, isRight, mNeg, b1, false, b3) !== orig) r1F = false;
+          if (r1T && combine3Bools(op1Or, op2Or, isRight, mNeg, b1, true, b3) !== orig) r1T = false;
+          if (r2F && combine3Bools(op1Or, op2Or, isRight, mNeg, b1, b2, false) !== orig) r2F = false;
+          if (r2T && combine3Bools(op1Or, op2Or, isRight, mNeg, b1, b2, true) !== orig) r2T = false;
+          if (!(r0F || r0T || r1F || r1T || r2F || r2T)) return false;
+        }
+      }
+    }
+  }
+
+  return r0F || r0T || r1F || r1T || r2F || r2T;
+}
+
+function hasDegenerateGroupFast(
+  isRight: boolean,
+  op1Or: boolean,
+  op2Or: boolean,
+  aPos: number,
+  b1: Uint8Array,
+  b2: Uint8Array,
+  b3: Uint8Array,
+  aLhs: Int32Array,
+  aZero: Uint8Array,
+  aOpRaw: number,
+  aNeg: boolean
+): boolean {
+  const gOpOr = isRight ? op2Or : op1Or;
+  const idxX = isRight ? 1 : 0;
+  const idxY = isRight ? 2 : 1;
+  const xIsA = aPos === idxX;
+  const yIsA = aPos === idxY;
+
+  if (!xIsA && !yIsA) {
+    const arrX = idxX === 0 ? b1 : b2;
+    const arrY = idxY === 1 ? b2 : b3;
+    const first = gOpOr ? (arrX[0] === 1 || arrY[0] === 1) : (arrX[0] === 1 && arrY[0] === 1);
+    for (let p = 1; p < 9; p++) {
+      const val = gOpOr ? (arrX[p] === 1 || arrY[p] === 1) : (arrX[p] === 1 && arrY[p] === 1);
+      if (val !== first) return false;
+    }
+    return true;
+  }
+
+  const fixedArr = xIsA ? (idxY === 1 ? b2 : b3) : (idxX === 0 ? b1 : b2);
+  let firstVal: boolean | null = null;
+  for (let p = 0; p < 9; p++) {
+    const f = fixedArr[p] === 1;
+    for (let A = -200; A <= 200; A++) {
+      const ra = aZero[p] ? false : (aNeg ? !evalCmpCode(aLhs[p], aOpRaw, A) : evalCmpCode(aLhs[p], aOpRaw, A));
+      const v = gOpOr ? (f || ra) : (f && ra);
+      if (firstVal === null) firstVal = v;
+      else if (v !== firstVal) return false;
+    }
+  }
+  return true;
+}
+
 export function buildOperatorNotes(model: ProgramModel): string[] {
   const notes: string[] = [];
   for (const c of getModelClauses(model)) {
@@ -1146,7 +1377,17 @@ const makeArithClauseL1 = (varName: 's' | 't', rng: RNG): Clause => {
   }
 };
 
-const generateLevel1 = (rng: RNG) => {
+export interface L1RejectStats {
+  attempts: number;
+  redundant: number;
+  pairChecks: number;
+  eqRule: number;
+  coverage: number;
+  allSameTarget: number;
+  accepted: number;
+}
+
+const generateLevel1Core = (rng: RNG, stats?: L1RejectStats) => {
   const logicalOps: LogicalOp[] = ['or', 'and'];
 
   let model: ProgramModel = { clause1: { variable: 's', op: '>', value: 10 } };
@@ -1157,6 +1398,7 @@ const generateLevel1 = (rng: RNG) => {
   let attempts = 0;
   while (attempts < 200) {
     attempts++;
+    if (stats) stats.attempts++;
     const singleClause = rng.next() < 0.2;
     if (singleClause) {
       const useArith = rng.next() < 0.3;
@@ -1199,6 +1441,11 @@ const generateLevel1 = (rng: RNG) => {
       }
     }
 
+    if (model.clause2 && hasRedundantClauseOnGrid(model)) {
+      if (stats) stats.redundant++;
+      continue;
+    }
+
     const hasArith = Boolean(model.clause1.arith || model.clause2?.arith);
 
     const sIsDivisor = (model.clause1.arith?.operand === 's') || (model.clause2?.arith?.operand === 's');
@@ -1226,6 +1473,7 @@ const generateLevel1 = (rng: RNG) => {
 
     while (pairAttempts < 50) {
       pairAttempts++;
+      if (stats) stats.pairChecks++;
       const numPairs = 9;
       pairs = [];
 
@@ -1318,7 +1566,10 @@ const generateLevel1 = (rng: RNG) => {
         }
       }
 
-      if (!eqRuleOk) continue;
+      if (!eqRuleOk) {
+        if (stats) stats.eqRule++;
+        continue;
+      }
 
       // Финальная перепроверка правила равенства (важно, когда оба условия содержат == / !=)
       if (eqClauses.length > 0) {
@@ -1334,7 +1585,10 @@ const generateLevel1 = (rng: RNG) => {
             break;
           }
         }
-        if (!allInRange) continue;
+        if (!allInRange) {
+          if (stats) stats.eqRule++;
+          continue;
+        }
       }
 
       // Branch coverage check
@@ -1345,8 +1599,14 @@ const generateLevel1 = (rng: RNG) => {
         if (model.clause2 && evalClause(model.clause2, s, t, 0)) c2TrueCount++;
       }
 
-      if (c1TrueCount === 0 || c1TrueCount === 9) continue;
-      if (model.clause2 && (c2TrueCount === 0 || c2TrueCount === 9)) continue;
+      if (c1TrueCount === 0 || c1TrueCount === 9) {
+        if (stats) stats.coverage++;
+        continue;
+      }
+      if (model.clause2 && (c2TrueCount === 0 || c2TrueCount === 9)) {
+        if (stats) stats.coverage++;
+        continue;
+      }
 
       let yesCount = 0;
       for (const [s, t] of pairs) {
@@ -1358,9 +1618,11 @@ const generateLevel1 = (rng: RNG) => {
       targetCount = target === 'YES' ? yesCount : noCount;
 
       if (yesCount > 0 && noCount > 0 && targetCount > 0) {
+        if (stats) stats.accepted++;
         validPairsFound = true;
         break;
       }
+      if (stats) stats.allSameTarget++;
     }
 
     if (validPairsFound) {
@@ -1469,6 +1731,22 @@ print(cnt)`;
     pythonSnippet
   };
 };
+
+export function generateLevel1WithStats(rng: RNG) {
+  const stats: L1RejectStats = {
+    attempts: 0,
+    redundant: 0,
+    pairChecks: 0,
+    eqRule: 0,
+    coverage: 0,
+    allSameTarget: 0,
+    accepted: 0,
+  };
+  const data = generateLevel1Core(rng, stats);
+  return { data, stats };
+}
+
+const generateLevel1 = (rng: RNG) => generateLevel1Core(rng);
 
 type Level2QuestionType = 'count' | 'max' | 'min';
 
@@ -1763,11 +2041,13 @@ export const L3_THREE_PROB = 0.35;
 
 export interface L3RejectStats {
   pairChecks: number;
+  redundant: number;
   emptyValidAs: number;
   wide: number;
   filters: number;
   coverage: number;
   significance: number;
+  degenerateGroup: number;
   accepted: number;
 }
 
@@ -1786,11 +2066,13 @@ export interface L3GenStats {
 function emptyRejectStats(): L3RejectStats {
   return {
     pairChecks: 0,
+    redundant: 0,
     emptyValidAs: 0,
     wide: 0,
     filters: 0,
     coverage: 0,
     significance: 0,
+    degenerateGroup: 0,
     accepted: 0,
   };
 }
@@ -2000,6 +2282,11 @@ const generateLevel3Core = (rng: RNG, stats?: L3GenStats) => {
           model.negate = true;
         }
       }
+    }
+
+    if (hasRedundantClauseOnGrid(model)) {
+      if (bucket) bucket.redundant++;
+      continue;
     }
 
     const c1 = model.clause1;
@@ -2266,6 +2553,27 @@ const generateLevel3Core = (rng: RNG, stats?: L3GenStats) => {
       }
       if (!sigOk) {
         if (bucket) bucket.significance++;
+        continue;
+      }
+
+      if (
+        isThree &&
+        (model.shape === 'left' || model.shape === 'right') &&
+        hasDegenerateGroupFast(
+          isRight,
+          op1Or,
+          op2Or,
+          aPos,
+          b1,
+          b2,
+          b3,
+          aLhs,
+          aZero,
+          aOpRaw,
+          aNeg
+        )
+      ) {
+        if (bucket) bucket.degenerateGroup++;
         continue;
       }
 

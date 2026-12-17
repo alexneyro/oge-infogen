@@ -1588,3 +1588,87 @@ describe('task6 stage B8c fast evaluator equals reference', () => {
   });
 });
 
+describe('task6 stage B8d decorative clauses rejected', () => {
+  const isValidGridPoint = (m: ProgramModel, s: number, t: number): boolean => {
+    const cs = [m.clause1, m.clause2, m.clause3];
+    for (let i = 0; i < cs.length; i++) {
+      const c = cs[i];
+      if (!c || !c.arith) continue;
+      if ((c.variable === 's' ? s : t) < 0) return false;
+      const div = typeof c.arith.operand === 'number' ? c.arith.operand : c.arith.operand === 's' ? s : t;
+      if (div <= 0) return false;
+    }
+    return true;
+  };
+
+  const aOrder = [0, -20, 20, ...Array.from({ length: 41 }, (_, i) => i - 20).filter((a) => a !== 0 && a !== -20 && a !== 20)];
+
+  const hasRedundantClauseIndependent = (m: ProgramModel, hasA: boolean): boolean => {
+    if (!m.clause2 || !m.logicalOp) return false;
+    const k = m.clause3 && m.op2 ? 3 : 2;
+    const aList = hasA ? aOrder : [0];
+
+    for (let idx = 0; idx < k; idx++) {
+      for (const constVal of [false, true]) {
+        const cConst: Clause = { variable: 's', op: constVal ? '>' : '<', value: -1000000 };
+        const mRep: ProgramModel = {
+          ...m,
+          clause1: idx === 0 ? cConst : m.clause1,
+          clause2: idx === 1 ? cConst : m.clause2,
+          clause3: m.clause3 ? (idx === 2 ? cConst : m.clause3) : undefined,
+        };
+        let sameAll = true;
+        for (let s = -10; s <= 20 && sameAll; s++) {
+          for (let t = -10; t <= 20 && sameAll; t++) {
+            if (!isValidGridPoint(m, s, t)) continue;
+            for (let ai = 0; ai < aList.length; ai++) {
+              const A = aList[ai];
+              if (evalModel(m, s, t, A) !== evalModel(mRep, s, t, A)) {
+                sameAll = false;
+                break;
+              }
+            }
+          }
+        }
+        if (sameAll) return true;
+      }
+    }
+    return false;
+  };
+
+  const hasDegenerateGroupIndependent = (m: ProgramModel, pairs: [number, number][]): boolean => {
+    if (!m.clause3 || (m.shape !== 'left' && m.shape !== 'right')) return false;
+    const gA = m.shape === 'left' ? m.clause1 : m.clause2!;
+    const gB = m.shape === 'left' ? m.clause2! : m.clause3;
+    const gOp = m.shape === 'left' ? m.logicalOp! : m.op2!;
+    const usesA = (!gA.mul && gA.value === 'A') || (!gB.mul && gB.value === 'A');
+    const aMin = usesA ? -200 : 0;
+    const aMax = usesA ? 200 : 0;
+
+    let first: boolean | null = null;
+    for (const [s, t] of pairs) {
+      for (let A = aMin; A <= aMax; A++) {
+        const va = evalClause(gA, s, t, A);
+        const vb = evalClause(gB, s, t, A);
+        const vg = gOp === 'or' ? va || vb : va && vb;
+        if (first === null) first = vg;
+        else if (vg !== first) return false;
+      }
+    }
+    return true;
+  };
+
+  it('rejects grid-redundant clauses in L1/L3 (150 L1 + 100 L3) and degenerate groups in L3 <= 3s', () => {
+    const t0 = performance.now();
+    for (let i = 0; i < 150; i++) {
+      const data = task6.generate(1, makeRng(hashSeed(`t6-b8d-l1-${i}`)));
+      expect(hasRedundantClauseIndependent(data.model, false)).toBe(false);
+    }
+    for (let i = 0; i < 100; i++) {
+      const data = task6.generate(3, makeRng(hashSeed(`t6-b8d-l3-${i}`)));
+      expect(hasRedundantClauseIndependent(data.model, true)).toBe(false);
+      expect(hasDegenerateGroupIndependent(data.model, data.pairs)).toBe(false);
+    }
+    expect(performance.now() - t0).toBeLessThanOrEqual(3000);
+  });
+});
