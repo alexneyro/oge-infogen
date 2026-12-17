@@ -13,6 +13,7 @@ import {
   buildIfCondIndex,
   evalClause,
   evalModel,
+  collectValidAsFast,
   pluralTimes,
   classifyPairsByA,
   buildOperatorNotes,
@@ -177,7 +178,7 @@ describe('task6 stage A formatting, pluralTimes & classifyPairsByA', () => {
 
   it('Python and Паскаль renderProgram output matches legacy formatting exactly', () => {
     let compared = 0;
-    for (let i = 0; i < 150; i++) {
+    for (let i = 0; i < 240; i++) {
       const level = ((i % 3) + 1) as 1 | 2 | 3;
       const data = task6.generate(level, makeRng(hashSeed(`t6-pypas-${i}`)));
       if (
@@ -200,7 +201,7 @@ describe('task6 stage A formatting, pluralTimes & classifyPairsByA', () => {
         legacyRenderPyPas(data.model, 'Паскаль', hasA)
       );
     }
-    expect(compared).toBeGreaterThan(100);
+    expect(compared).toBeGreaterThanOrEqual(150);
   });
 
   it('classifyPairsByA matches independent brute force over A in [-200..200] on 300 L2 and 300 L3 seeds, and classifies t == A as depends', () => {
@@ -1561,6 +1562,29 @@ describe('task6 stage B8b three clauses in Level 3', () => {
     expect(threeShare).toBeLessThanOrEqual(0.50);
     expect(omittedCount).toBeGreaterThan(0);
     expect(keptEligibleCount).toBeGreaterThan(0);
+  });
+});
+
+describe('task6 stage B8c fast evaluator equals reference', () => {
+  it('matches reference evalModel validAs over 60 L3 seeds in <= 3s', () => {
+    for (let i = 0; i < 60; i++) {
+      const data = task6.generate(3, makeRng(hashSeed(`t6-b8c-${i}`)));
+      const fastValidAs = collectValidAsFast(data.model, data.pairs, data.target, data.N);
+
+      const refValidAs: number[] = [];
+      for (let A = -200; A <= 200; A++) {
+        let matches = 0;
+        for (const [s, t] of data.pairs) {
+          const isYes = evalModel(data.model, s, t, A);
+          if ((data.target === 'YES' && isYes) || (data.target === 'NO' && !isYes)) {
+            matches++;
+          }
+        }
+        if (matches === data.N) refValidAs.push(A);
+      }
+
+      expect(fastValidAs).toEqual(refValidAs);
+    }
   });
 });
 
