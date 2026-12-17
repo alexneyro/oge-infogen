@@ -1194,8 +1194,9 @@ describe('task6 stage B7 multiplication in Level 3', () => {
             expect(renderProgram(m, lang, hasA)).toContain(mulExpr);
           }
 
+          const hintVar = data.varNames ? data.varNames[otherVar] : otherVar;
           expect(data.hint).toContain(
-            `- ${k} * ${otherVar} — это число ${otherVar}, умноженное на ${k}`
+            `- ${k} * ${hintVar} — это число ${hintVar}, умноженное на ${k}`
           );
         }
       }
@@ -1672,3 +1673,73 @@ describe('task6 stage B8d decorative clauses rejected', () => {
     expect(performance.now() - t0).toBeLessThanOrEqual(3000);
   });
 });
+
+describe('task6 stage B8e variable names', () => {
+  const hasStandaloneVar = (text: string, target: 's' | 't'): boolean => {
+    const re = new RegExp(`(?<![A-Za-z0-9_\\\\])${target}(?![A-Za-z0-9_])`);
+    return re.test(text);
+  };
+
+  it('renames s/t only in L2 (0.05..0.30) and L3 (0.35..0.65), keeps L1 untouched, leaves no old tokens, <= 3s', () => {
+    const t0 = performance.now();
+
+    for (let i = 0; i < 60; i++) {
+      const d1 = task6.generate(1, makeRng(hashSeed(`t6-b8e-l1-${i}`)));
+      expect(d1.varNames).toBeUndefined();
+    }
+
+    let l2Renamed = 0;
+    const L2_N = 100;
+    for (let i = 0; i < L2_N; i++) {
+      const d2 = task6.generate(2, makeRng(hashSeed(`t6-b8e-l2-${i}`)));
+      if (!d2.varNames) continue;
+      l2Renamed++;
+      const vn = d2.varNames;
+      const hasA = d2.model.clause1.value === 'A' || d2.model.clause2?.value === 'A';
+      const texts = [d2.questionStr, d2.shortHint, d2.hint, d2.pythonSnippet];
+      for (const lang of LANGUAGES) {
+        const prog = renderProgram(d2.model, lang, hasA, vn);
+        expect(prog).toMatch(new RegExp(`\\b${vn.s}\\b`));
+        expect(prog).toMatch(new RegExp(`\\b${vn.t}\\b`));
+        texts.push(prog);
+      }
+      for (const txt of texts) {
+        if (vn.s !== 's') expect(hasStandaloneVar(txt, 's')).toBe(false);
+        if (vn.t !== 't') expect(hasStandaloneVar(txt, 't')).toBe(false);
+      }
+    }
+    const l2Share = l2Renamed / L2_N;
+    expect(l2Share).toBeGreaterThanOrEqual(0.05);
+    expect(l2Share).toBeLessThanOrEqual(0.30);
+
+    let l3Renamed = 0;
+    const L3_N = 100;
+    for (let i = 0; i < L3_N; i++) {
+      const d3 = task6.generate(3, makeRng(hashSeed(`t6-b8e-l3-${i}`)));
+      if (!d3.varNames) continue;
+      l3Renamed++;
+      const vn = d3.varNames;
+      const hasA =
+        d3.model.clause1.value === 'A' ||
+        d3.model.clause2?.value === 'A' ||
+        d3.model.clause3?.value === 'A';
+      const texts = [d3.questionStr, d3.shortHint, d3.hint, d3.pythonSnippet];
+      for (const lang of LANGUAGES) {
+        const prog = renderProgram(d3.model, lang, hasA, vn);
+        expect(prog).toMatch(new RegExp(`\\b${vn.s}\\b`));
+        expect(prog).toMatch(new RegExp(`\\b${vn.t}\\b`));
+        texts.push(prog);
+      }
+      for (const txt of texts) {
+        if (vn.s !== 's') expect(hasStandaloneVar(txt, 's')).toBe(false);
+        if (vn.t !== 't') expect(hasStandaloneVar(txt, 't')).toBe(false);
+      }
+    }
+    const l3Share = l3Renamed / L3_N;
+    expect(l3Share).toBeGreaterThanOrEqual(0.35);
+    expect(l3Share).toBeLessThanOrEqual(0.65);
+
+    expect(performance.now() - t0).toBeLessThanOrEqual(3000);
+  });
+});
+

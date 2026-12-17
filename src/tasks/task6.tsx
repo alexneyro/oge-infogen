@@ -42,6 +42,35 @@ export interface ProgramModel {
   negate?: boolean;
 }
 
+export interface VarNames {
+  s: string;
+  t: string;
+}
+
+export const VARIABLE_NAME_PAIRS: Array<readonly [string, string]> = [
+  ['y', 'z'],
+  ['m', 'n'],
+  ['p', 'q'],
+  ['s', 'k'],
+];
+export const L2_RENAME_PROB = 0.15;
+export const L3_RENAME_PROB = 0.5;
+
+export function renameVariables(text: string, names?: VarNames): string {
+  if (!names || (names.s === 's' && names.t === 't')) return text;
+  return text.replace(/(?<![A-Za-z0-9_\\])(s|t)(?![A-Za-z0-9_])/g, (tok) =>
+    tok === 's' ? names.s : names.t
+  );
+}
+
+function pickVarNames(level: 1 | 2 | 3, rng: RNG): VarNames | undefined {
+  if (level === 1) return undefined;
+  const prob = level === 2 ? L2_RENAME_PROB : L3_RENAME_PROB;
+  if (rng.next() >= prob) return undefined;
+  const pair = rng.pick(VARIABLE_NAME_PAIRS);
+  return { s: pair[0], t: pair[1] };
+}
+
 export function formatClauseIndex(clause: Clause): string {
   const varStr = clause.variable === 's' ? 'i[0]' : 'i[1]';
   let lhs = varStr;
@@ -282,7 +311,12 @@ export function formatCondition(model: ProgramModel, lang: Language): string {
   return cond;
 }
 
-export function renderProgram(model: ProgramModel, lang: Language, hasA = false): string {
+export function renderProgram(
+  model: ProgramModel,
+  lang: Language,
+  hasA = false,
+  varNames?: VarNames
+): string {
   const effectiveHasA =
     hasA ||
     model.clause1?.value === 'A' ||
@@ -290,17 +324,19 @@ export function renderProgram(model: ProgramModel, lang: Language, hasA = false)
     model.clause3?.value === 'A';
   const cond = formatCondition(model, lang);
 
+  let code = '';
   switch (lang) {
     case 'Python':
-      return `s = int(input())
+      code = `s = int(input())
 t = int(input())${effectiveHasA ? '\nA = int(input())' : ''}
 if ${cond}:
     print("YES")
 else:
     print("NO")`;
+      break;
 
     case 'Паскаль':
-      return `var s, t${effectiveHasA ? ', A' : ''}: integer;
+      code = `var s, t${effectiveHasA ? ', A' : ''}: integer;
 begin
   readln(s);
   readln(t);${effectiveHasA ? '\n  readln(A);' : ''}
@@ -309,9 +345,10 @@ begin
   else
     writeln('NO')
 end.`;
+      break;
 
     case 'Алгоритмический':
-      return `алг
+      code = `алг
 нач
   цел s, t${effectiveHasA ? ', A' : ''}
   ввод s
@@ -321,9 +358,10 @@ end.`;
     иначе вывод "NO"
   все
 кон`;
+      break;
 
     case 'Бейсик':
-      return `DIM s, t${effectiveHasA ? ', A' : ''} AS INTEGER
+      code = `DIM s, t${effectiveHasA ? ', A' : ''} AS INTEGER
 INPUT s
 INPUT t${effectiveHasA ? '\nINPUT A' : ''}
 IF ${cond} THEN
@@ -331,9 +369,10 @@ IF ${cond} THEN
 ELSE
   PRINT "NO"
 ENDIF`;
+      break;
 
     case 'С++':
-      return `#include <iostream>
+      code = `#include <iostream>
 using namespace std;
 
 int main() {
@@ -346,7 +385,9 @@ int main() {
         cout << "NO";
     return 0;
 }`;
+      break;
   }
+  return renameVariables(code, varNames);
 }
 
 export function evalClause(clause: Clause, s: number, t: number, A: number): boolean {
@@ -2018,6 +2059,7 @@ print(result)`;
   }
 
   const hint = explanationLines.join('\n') + `\n\n--- Решение перебором на Python ---\n\n` + pythonSnippet;
+  const varNames = pickVarNames(2, rng);
 
   return {
     level: 2,
@@ -2029,10 +2071,11 @@ print(result)`;
     questionType,
     correctAnswer,
     statementIntro,
-    questionStr,
-    shortHint,
-    hint,
-    pythonSnippet
+    questionStr: renameVariables(questionStr, varNames),
+    shortHint: renameVariables(shortHint, varNames),
+    hint: renameVariables(hint, varNames),
+    pythonSnippet: renameVariables(pythonSnippet, varNames),
+    ...(varNames ? { varNames } : {}),
   };
 };
 
@@ -2750,6 +2793,7 @@ print(result)`;
   }
 
   const hint = explanationLines.join('\n') + `\n\n--- Решение перебором на Python ---\n\n` + pythonSnippet;
+  const varNames = pickVarNames(3, rng);
 
   return {
     level: 3,
@@ -2761,10 +2805,11 @@ print(result)`;
     questionType,
     correctAnswer,
     statementIntro,
-    questionStr,
-    shortHint,
-    hint,
-    pythonSnippet
+    questionStr: renameVariables(questionStr, varNames),
+    shortHint: renameVariables(shortHint, varNames),
+    hint: renameVariables(hint, varNames),
+    pythonSnippet: renameVariables(pythonSnippet, varNames),
+    ...(varNames ? { varNames } : {}),
   };
 };
 
@@ -2793,7 +2838,7 @@ const Task6Renderer: React.FC<{ taskData: any; state: TaskModuleState }> = ({ ta
     taskData.model?.clause1?.value === 'A' ||
     taskData.model?.clause2?.value === 'A' ||
     taskData.model?.clause3?.value === 'A';
-  const codeText = renderProgram(taskData.model, selectedLang, hasA);
+  const codeText = renderProgram(taskData.model, selectedLang, hasA, taskData.varNames);
 
   return (
     <div className="space-y-4">
