@@ -645,51 +645,155 @@ function generateLevel3Tree(rng: RNG): {
   return { tree, qType, domain };
 }
 
-// Generate options for Level 1 multiple choice.
-// Ensures distractors are NOT adjacent ±1/±2, well spaced, distinct, and plausible.
+// Generate options for Level 1 multiple choice using rank-based selection.
+// Ensures uniform rank 0..3 of the correct answer, ~30% boundary choice, ~50% boundary trap,
+// domain compliance, non-matching distractors, and pairwise distance >= 3.
 function generateLevel1Options(
-  correctAns: number,
+  matches: number[],
   isMatchFn: (x: number) => boolean,
   domainFilterFn: (x: number) => boolean,
   rng: RNG
-): string[] | undefined {
-  const wrongSet = new Set<number>();
-  
+): { options: string[]; correctAns: number } | undefined {
+  if (matches.length === 0) return undefined;
+
+  const minMatch = matches[0];
+  const maxMatch = matches[matches.length - 1];
+
+  // Choose correct answer: ~30% boundary (min or max of matching set), otherwise interior.
+  let correctAns: number;
+  if (matches.length <= 2) {
+    correctAns = matches[rng.int(0, matches.length - 1)];
+  } else if (rng.next() < 0.3) {
+    correctAns = rng.next() < 0.5 ? minMatch : maxMatch;
+  } else {
+    correctAns = matches[rng.int(1, matches.length - 2)];
+  }
+
+  const desiredR = rng.int(0, 3);
   const absAns = Math.abs(correctAns);
   const mag = Math.pow(10, Math.floor(Math.log10(absAns || 1)));
-  const stepUnit = Math.max(5, Math.floor(mag * 0.35));
+  const baseStep = Math.max(5, Math.floor(mag * 0.35));
+  const searchSpan = Math.max(60, baseStep * 30);
 
-  const multipliers = [
-    -3, 3, -5, 5, -2, 2, -4, 4, -7, 7, -6, 6, -8, 8, -10, 10, -12, 12, -15, 15
-  ];
+  const isEligible = (x: number): boolean =>
+    Math.abs(x - correctAns) >= 3 && domainFilterFn(x) && !isMatchFn(x);
 
-  for (const m of multipliers) {
-    if (wrongSet.size >= 3) break;
-    const candidate = correctAns + m * stepUnit;
-    if (Math.abs(candidate - correctAns) >= 3 && domainFilterFn(candidate) && !isMatchFn(candidate)) {
-      wrongSet.add(candidate);
+  const isFarFromAll = (x: number, arr: number[]): boolean => {
+    for (let i = 0; i < arr.length; i++) {
+      if (Math.abs(x - arr[i]) < 3) return false;
     }
-  }
+    return true;
+  };
 
-  if (wrongSet.size < 3) {
-    for (let delta = stepUnit; delta <= stepUnit * 25; delta += 4) {
-      if (wrongSet.size >= 3) break;
-      const c1 = correctAns + delta;
-      if (Math.abs(c1 - correctAns) >= 3 && domainFilterFn(c1) && !isMatchFn(c1)) {
-        wrongSet.add(c1);
-      }
-      if (wrongSet.size >= 3) break;
-      const c2 = correctAns - delta;
-      if (Math.abs(c2 - correctAns) >= 3 && domainFilterFn(c2) && !isMatchFn(c2)) {
-        wrongSet.add(c2);
+  // Greedy optimal packing count on a side (up to 3) to check which ranks are feasible.
+  const greedyPack = (side: 'left' | 'right', need: number, seed: number[]): number[] => {
+    const out = seed.slice();
+    if (out.length >= need) return out;
+    const step = side === 'left' ? -1 : 1;
+    const start = side === 'left' ? minMatch - 1 : maxMatch + 1;
+    for (let d = 0; d < searchSpan && out.length < need; d++) {
+      const cand = start + step * d;
+      if (isEligible(cand) && isFarFromAll(cand, out)) {
+        out.push(cand);
       }
     }
+    return out;
+  };
+
+  const maxLeft = greedyPack('left', 3, []).length;
+  const maxRight = greedyPack('right', 3, []).length;
+
+  let actualR = -1;
+  let bestDist = 99;
+  for (let candR = 0; candR <= 3; candR++) {
+    if (candR <= maxLeft && 3 - candR <= maxRight) {
+      const dist = Math.abs(candR - desiredR);
+      if (dist < bestDist) {
+        bestDist = dist;
+        actualR = candR;
+      }
+    }
+  }
+  if (actualR === -1) return undefined;
+
+  const leftNeed = actualR;
+  const rightNeed = 3 - actualR;
+
+  const leftTrap = minMatch - 1;
+  const rightTrap = maxMatch + 1;
+  const validTrapSides: Array<'left' | 'right'> = [];
+  if (leftNeed >= 1 && isEligible(leftTrap) && greedyPack('left', leftNeed, [leftTrap]).length === leftNeed) {
+    validTrapSides.push('left');
+  }
+  if (rightNeed >= 1 && isEligible(rightTrap) && greedyPack('right', rightNeed, [rightTrap]).length === rightNeed) {
+    validTrapSides.push('right');
   }
 
-  if (wrongSet.size < 3) return undefined;
+  let trapSide: 'left' | 'right' | null = null;
+  if (validTrapSides.length > 0 && rng.next() < 0.55) {
+    trapSide =
+      validTrapSides.length === 1
+        ? validTrapSides[0]
+        : rng.next() < 0.5
+          ? validTrapSides[0]
+          : validTrapSides[1];
+  }
 
-  const arr = [correctAns, ...Array.from(wrongSet)].map(String);
-  return rng.shuffle(arr);
+  const pickSide = (side: 'left' | 'right', need: number, withTrap: boolean): number[] => {
+    const chosen: number[] = [];
+    if (need === 0) return chosen;
+
+    const dir = side === 'left' ? -1 : 1;
+    let anchor = side === 'left' ? minMatch - 1 : maxMatch + 1;
+    if (withTrap) {
+      chosen.push(anchor);
+    }
+
+    const minGap = Math.max(3, Math.floor(baseStep * 0.4));
+    const maxGap = Math.max(minGap + 5, Math.floor(baseStep * 1.4));
+
+    let guard = 0;
+    while (chosen.length < need && guard < 40) {
+      guard++;
+      const gap = rng.int(minGap, maxGap);
+      const nextAnchor = anchor + dir * gap;
+      if (isEligible(nextAnchor) && isFarFromAll(nextAnchor, chosen)) {
+        chosen.push(nextAnchor);
+        anchor = nextAnchor;
+      } else {
+        // Walk outward minimally if random jump was blocked or hit a boundary.
+        let placed = false;
+        for (let shift = 1; shift <= 15; shift++) {
+          const cand = nextAnchor + dir * shift;
+          if (isEligible(cand) && isFarFromAll(cand, chosen)) {
+            chosen.push(cand);
+            anchor = cand;
+            placed = true;
+            break;
+          }
+        }
+        if (!placed) break;
+      }
+    }
+
+    if (chosen.length < need) {
+      return greedyPack(side, need, chosen);
+    }
+    return chosen;
+  };
+
+  const leftWrong = pickSide('left', leftNeed, trapSide === 'left');
+  const rightWrong = pickSide('right', rightNeed, trapSide === 'right');
+
+  if (leftWrong.length !== leftNeed || rightWrong.length !== rightNeed) {
+    return undefined;
+  }
+
+  const arr = [...leftWrong, correctAns, ...rightWrong].map(String);
+  return {
+    options: rng.shuffle(arr),
+    correctAns,
+  };
 }
 
 // Generate guiding hint (shown BEFORE answer submission)
@@ -1537,14 +1641,19 @@ export const task3: TaskModule = {
         answerStr = String(matches.length);
       }
 
-      const options = isMultipleChoiceLevel1 && (qType === 'min' || qType === 'max')
-        ? generateLevel1Options(
-            parseInt(answerStr),
-            (x) => (wantTrue ? evalNode(tree, x) : !evalNode(tree, x)),
-            domain.filter,
-            rng
-          )
-        : undefined;
+      let options: string[] | undefined = undefined;
+      if (isMultipleChoiceLevel1 && (qType === 'min' || qType === 'max')) {
+        const mc = generateLevel1Options(
+          matches,
+          (x) => (wantTrue ? evalNode(tree, x) : !evalNode(tree, x)),
+          domain.filter,
+          rng
+        );
+        if (mc) {
+          options = mc.options;
+          answerStr = String(mc.correctAns);
+        }
+      }
 
       const exprText = renderNodeText(tree);
       const targetWord = wantTrue ? 'ИСТИННО' : 'ЛОЖНО';

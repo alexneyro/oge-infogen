@@ -19,7 +19,7 @@ import {
   DEMORGAN_AND_TO_OR,
   NEGATE_WHOLE
 } from '../task3';
-import { makeRng } from '../../utils/rng';
+import { makeRng, hashSeed } from '../../utils/rng';
 
 describe('Task 3 Core & Explanation Suite', () => {
   it('(a) explains NOT((X < 11) OR (X > 20)) with wantTrue = true via equivalent expression and simultaneous conditions', () => {
@@ -134,14 +134,14 @@ describe('Task 3 Core & Explanation Suite', () => {
 
     const hash = crypto.createHash('sha256').update(entries.join('\n')).digest('hex');
     expect(entries.length).toBe(180);
-    expect(hash).toBe('a09abee5808f2fd591d9cb24d9c2c90dda4d565bea732fd5067f0e2727a64c4a');
+    expect(hash).toBe('82aa2fa1831b50b8b7ef17c3fc6b3c4b7107a9bf2c40a5155fcbe296af4ca0b4');
 
     // Sample spot checks
     expect(entries[0]).toBe('1:1:(X > 24) И НЕ (X > 36):25');
     expect(entries[1]).toBe('1:2:НЕ (X <= 40) И (X <= 66):41');
     expect(entries[2]).toBe('1:3:НЕ (X < 35) И (X < 57):35');
     expect(entries[3]).toBe('1:4:НЕ (X < 14) И (X < 37):14');
-    expect(entries[4]).toBe('1:5:(X >= 602) И НЕ (X >= 654):653');
+    expect(entries[4]).toBe('1:5:(X >= 602) И НЕ (X >= 654):647');
   });
 
   it('(e) determinism is strictly preserved across repeated generations', () => {
@@ -583,3 +583,94 @@ describe('Task 3 Core & Explanation Suite', () => {
     expect(explanation.text).toContain(DEMORGAN_OR_TO_AND);
   });
 });
+
+describe('Task 3 Level 1 four-numbers rank selection', () => {
+  it('validates uniqueness, single matching option, distances >= 3, domain, wording, and balanced rank/edge/trap distributions across 200 MC tasks', () => {
+    const TARGET = 200;
+    const rankCounts = [0, 0, 0, 0];
+    let edgeCount = 0;
+    let trapCount = 0;
+    let collected = 0;
+
+    for (let i = 0; collected < TARGET; i++) {
+      const data = task3.generate(1, makeRng(hashSeed(`t3-mc-${i}`))) as Task3Data;
+      if (!data.options) continue;
+      collected++;
+
+      const opts = data.options.map(Number);
+      const ans = Number(data.correctAnswer);
+      const domainType = data.domainLabel.includes('натуральных')
+        ? 'natural'
+        : data.domainLabel.includes('двузначных')
+          ? 'two-digit'
+          : data.domainLabel.includes('трёхзначных')
+            ? 'three-digit'
+            : 'all';
+      const domain = getDomain(domainType);
+      const tree = data.tree!;
+
+      expect(opts.length).toBe(4);
+      expect(new Set(opts).size).toBe(4);
+
+      let matchCount = 0;
+      let matchedVal = NaN;
+      for (const x of opts) {
+        expect(domain.filter(x)).toBe(true);
+        const raw = evalNode(tree, x);
+        if (data.wantTrue ? raw : !raw) {
+          matchCount++;
+          matchedVal = x;
+        }
+      }
+      expect(matchCount).toBe(1);
+      expect(matchedVal).toBe(ans);
+
+      for (let a = 0; a < opts.length; a++) {
+        for (let b = a + 1; b < opts.length; b++) {
+          expect(Math.abs(opts[a] - opts[b])).toBeGreaterThanOrEqual(3);
+        }
+      }
+
+      const combinedText = `${data.statement}\n${data.shortHint}\n${data.explanation}`.toLowerCase();
+      expect(combinedText).not.toContain('наименьш');
+      expect(combinedText).not.toContain('наибольш');
+
+      const searchMin = Math.min(-20000, domain.minX - 500);
+      const searchMax = Math.max(20000, domain.maxX + 500);
+      let minM = Infinity;
+      let maxM = -Infinity;
+      for (let x = searchMin; x <= searchMax; x++) {
+        if (!domain.filter(x)) continue;
+        const raw = evalNode(tree, x);
+        if (data.wantTrue ? raw : !raw) {
+          if (x < minM) minM = x;
+          if (x > maxM) maxM = x;
+        }
+      }
+
+      const sorted = [...opts].sort((a, b) => a - b);
+      const rank = sorted.indexOf(ans);
+      expect(rank).toBeGreaterThanOrEqual(0);
+      expect(rank).toBeLessThanOrEqual(3);
+      rankCounts[rank]++;
+
+      if (ans === minM || ans === maxM) edgeCount++;
+      if (opts.includes(minM - 1) || opts.includes(maxM + 1)) trapCount++;
+    }
+
+    expect(collected).toBe(TARGET);
+    // Tolerances sized for N=200 binomial variance around 25% (ranks), 30% (edge), 50% (trap).
+    for (let r = 0; r < 4; r++) {
+      const share = rankCounts[r] / TARGET;
+      expect(share).toBeGreaterThanOrEqual(0.18);
+      expect(share).toBeLessThanOrEqual(0.32);
+    }
+    const edgeShare = edgeCount / TARGET;
+    expect(edgeShare).toBeGreaterThanOrEqual(0.20);
+    expect(edgeShare).toBeLessThanOrEqual(0.42);
+    const trapShare = trapCount / TARGET;
+    expect(trapShare).toBeGreaterThanOrEqual(0.35);
+    expect(trapShare).toBeLessThanOrEqual(0.65);
+  });
+});
+
