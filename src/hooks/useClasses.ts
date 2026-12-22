@@ -46,7 +46,7 @@ export function useClasses() {
       // 1. Запрос к таблице 'classes'
       const { data: classRows, error: classErr } = await (supabase as any)
         .from('classes')
-        .select('*')
+        .select('id, name, invite_code, created_at, is_archived')
         .eq('teacher_id', targetUserId)
         .eq('is_archived', false);
 

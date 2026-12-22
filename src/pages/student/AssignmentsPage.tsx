@@ -88,10 +88,6 @@ export const AssignmentsPage: React.FC = () => {
     }
   }, []);
 
-  useEffect(() => {
-    fetchAssignments();
-  }, [fetchAssignments]);
-
   const handleJoinClass = async (e: React.FormEvent) => {
     e.preventDefault();
     if (joiningRef.current) return;

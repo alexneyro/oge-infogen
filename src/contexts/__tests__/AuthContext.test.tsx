@@ -282,15 +282,7 @@ describe('AuthProvider & useAuth', () => {
     expect(result.current.profile).toEqual(fakeProfile);
     expect(result.current.profileError).toBe(false);
 
-    // Повторный запрос на TOKEN_REFRESHED падает
-    fromMock.mockImplementationOnce(() => ({
-      select: () => ({
-        eq: () => ({
-          single: () => Promise.resolve({ data: null, error: { message: 'Timeout' } }),
-        }),
-      }),
-    }));
-
+    // Повторный TOKEN_REFRESHED не перезапрашивает профиль (и не сбрасывает его)
     await act(async () => {
       authCallback('TOKEN_REFRESHED', { user: fakeUser });
     });
@@ -298,6 +290,7 @@ describe('AuthProvider & useAuth', () => {
     await waitFor(() => {
       expect(result.current.loading).toBe(false);
     });
+    expect(fromMock).toHaveBeenCalledTimes(1);
     expect(result.current.profile).toEqual(fakeProfile);
     expect(result.current.profileError).toBe(false);
   });
@@ -545,6 +538,77 @@ describe('AuthProvider & useAuth', () => {
       authCallback('TOKEN_REFRESHED', { user: fakeUser });
     });
     expect(result.current.passwordRecovery).toBe(false);
+  });
+
+  it('profiles запрашивается один раз при getSession + INITIAL_SESSION + повторном SIGNED_IN + TOKEN_REFRESHED, а refreshProfile перезапрашивает профиль', async () => {
+    let authCallback!: (event: string, session: unknown) => unknown;
+    onAuthStateChangeMock.mockImplementationOnce((cb: (event: string, session: unknown) => unknown) => {
+      authCallback = cb;
+      return { data: { subscription: { unsubscribe: vi.fn() } } };
+    });
+
+    const fakeUser = { id: 'dedup-user', email: 'dedup@example.com' };
+    const fakeProfile = { id: 'dedup-user', role: 'teacher', first_name: 'Игорь' };
+
+    let resolveProfile!: (val: { data: unknown; error: null }) => void;
+    getSessionMock.mockResolvedValueOnce({ data: { session: { user: fakeUser } } });
+    fromMock.mockImplementation(() => ({
+      select: () => ({
+        eq: () => ({
+          single: () =>
+            new Promise((res) => {
+              resolveProfile = res;
+            }),
+        }),
+      }),
+    }));
+
+    const { result } = renderHook(() => useAuth(), { wrapper: makeWrapper() });
+
+    await waitFor(() => {
+      expect(fromMock).toHaveBeenCalledTimes(1);
+    });
+
+    // INITIAL_SESSION во время незавершённого запроса не запускает второй запрос
+    await act(async () => {
+      authCallback('INITIAL_SESSION', { user: fakeUser });
+    });
+    expect(fromMock).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      resolveProfile({ data: fakeProfile, error: null });
+    });
+
+    await waitFor(() => {
+      expect(result.current.loading).toBe(false);
+    });
+    expect(result.current.profile).toEqual(fakeProfile);
+
+    // Повторные SIGNED_IN и TOKEN_REFRESHED для того же пользователя не перезапрашивают профиль
+    await act(async () => {
+      authCallback('SIGNED_IN', { user: fakeUser });
+      authCallback('TOKEN_REFRESHED', { user: fakeUser });
+    });
+    expect(fromMock).toHaveBeenCalledTimes(1);
+
+    // Явный refreshProfile делает новый запрос
+    const updatedProfile = { ...fakeProfile, first_name: 'Сергей' };
+    fromMock.mockImplementationOnce(() => ({
+      select: () => ({
+        eq: () => ({
+          single: () => Promise.resolve({ data: updatedProfile, error: null }),
+        }),
+      }),
+    }));
+
+    await act(async () => {
+      result.current.refreshProfile();
+    });
+
+    await waitFor(() => {
+      expect(result.current.profile).toEqual(updatedProfile);
+    });
+    expect(fromMock).toHaveBeenCalledTimes(2);
   });
 });
 

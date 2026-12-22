@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { ClipboardList, AlertCircle, Trash2, ToggleLeft, ToggleRight, Clock } from 'lucide-react';
 import { useAssignments, type Assignment } from '../../hooks/useAssignments';
@@ -25,7 +25,7 @@ function formatCreatedAt(iso: string): string {
 
 export const AssignmentsPage: React.FC = () => {
   const navigate = useNavigate();
-  const { assignments, loading, error, fetchAssignments, toggleAssignment, extendAssignment, deleteAssignment } = useAssignments();
+  const { assignments, loading, error, toggleAssignment, extendAssignment, deleteAssignment } = useAssignments();
   const { classes } = useClasses();
   const [typeFilter, setTypeFilter] = useState<'all' | 'homework' | 'classwork'>('all');
   const [classFilter, setClassFilter] = useState<string>('all');
@@ -38,10 +38,6 @@ export const AssignmentsPage: React.FC = () => {
     title: string;
   } | null>(null);
   const [extendTarget, setExtendTarget] = useState<Assignment | null>(null);
-
-  useEffect(() => {
-    fetchAssignments();
-  }, [fetchAssignments]);
 
   const classOptions = buildClassFilterOptions(classes, assignments);
 

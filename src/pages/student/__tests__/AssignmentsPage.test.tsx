@@ -153,7 +153,7 @@ describe('AssignmentsPage — пустой экран и вступление в
     });
     expect(input.disabled).toBe(false);
     expect(button.disabled).toBe(false);
-    expect(fetchAssignmentsMock).toHaveBeenCalledTimes(2);
+    expect(fetchAssignmentsMock).toHaveBeenCalledTimes(1);
   });
 
   it('читает joinClassNotice из sessionStorage при монтировании, показывает inline-блок и удаляет ключ', () => {

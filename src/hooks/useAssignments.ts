@@ -19,7 +19,8 @@ export interface Assignment {
   class_name?: string;
 }
 
-export function useAssignments() {
+export function useAssignments(options?: { autoFetch?: boolean }) {
+  const autoFetch = options?.autoFetch ?? true;
   const { user, profile, loading: authLoading } = useAuth();
   const [assignments, setAssignments] = useState<Assignment[]>([]);
   const [loading, setLoading] = useState(false);
@@ -42,13 +43,15 @@ export function useAssignments() {
         // Учитель видит все свои ДЗ через классы
         const { data, error: err } = await (supabase as any)
           .from('assignments')
-          .select('id, class_id, title, variant_seed, set_config, due_date, max_attempts, hide_review, assignment_type, audience, created_at, is_active, classes(name)')
+          .select('id, class_id, title, due_date, max_attempts, hide_review, assignment_type, audience, created_at, is_active, classes(name)')
           .eq('classes.teacher_id', targetUserId)
           .order('created_at', { ascending: false });
         if (requestIdRef.current !== reqId) return;
         if (err) throw err;
         const mapped = (data || []).map((a: any) => ({
           ...a,
+          variant_seed: a.variant_seed ?? null,
+          set_config: a.set_config ?? null,
           audience: a.audience ?? 'class',
           class_name: a.classes?.name ?? null,
         }));
@@ -72,13 +75,15 @@ export function useAssignments() {
 
         const { data, error: err } = await (supabase as any)
           .from('assignments')
-          .select('*, classes(name)')
+          .select('id, class_id, title, set_code:set_config->>code, due_date, max_attempts, hide_review, assignment_type, audience, created_at, is_active, classes(name)')
           .in('class_id', classIds)
           .order('created_at', { ascending: false });
         if (requestIdRef.current !== reqId) return;
         if (err) throw err;
         const mapped = (data || []).map((a: any) => ({
           ...a,
+          variant_seed: a.variant_seed ?? null,
+          set_config: a.set_code ? { code: a.set_code } : (a.set_config ?? null),
           class_name: a.classes?.name ?? null,
         }));
         setAssignments(mapped);
@@ -178,12 +183,14 @@ export function useAssignments() {
       } catch (notifErr) {
         console.error('[createAssignment] Failed to send notification to class:', notifErr);
       }
-      await fetchAssignments();
+      if (autoFetch) {
+        await fetchAssignments();
+      }
       return { error: null, id: newId };
     } catch (e: unknown) {
       return { error: e instanceof Error ? e.message : 'Ошибка создания ДЗ' };
     }
-  }, [user?.id, fetchAssignments]);
+  }, [user?.id, autoFetch, fetchAssignments]);
 
   const toggleAssignment = useCallback(async (id: string, isActive: boolean): Promise<{ error: string | null }> => {
     try {
@@ -254,8 +261,11 @@ export function useAssignments() {
       setHasClasses(null);
       return;
     }
+    if (!autoFetch) {
+      return;
+    }
     fetchAssignments();
-  }, [authLoading, user?.id, profile?.role, fetchAssignments]);
+  }, [authLoading, user?.id, profile?.role, autoFetch, fetchAssignments]);
 
   const isLoaded = loaded && loadedUserId === (user?.id ?? null);
   const isLoading =

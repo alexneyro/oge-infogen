@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import {
   ArrowLeft,
@@ -58,7 +58,7 @@ export const ClassDetailPage: React.FC = () => {
   const [showExportModal, setShowExportModal] = useState(false);
   const [isRenameOpen, setIsRenameOpen] = useState(false);
 
-  const { assignments, fetchAssignments, toggleAssignment, extendAssignment, deleteAssignment } = useAssignments();
+  const { assignments, toggleAssignment, extendAssignment, deleteAssignment } = useAssignments();
   const [confirmAssignmentModal, setConfirmAssignmentModal] = useState<{
     type: 'toggle' | 'delete';
     assignmentId: string;
@@ -66,10 +66,6 @@ export const ClassDetailPage: React.FC = () => {
     title: string;
   } | null>(null);
   const [extendTarget, setExtendTarget] = useState<Assignment | null>(null);
-
-  useEffect(() => {
-    if (activeTab === 'assignments') fetchAssignments();
-  }, [activeTab, fetchAssignments]);
 
   const activeClass = classes.find((c) => c.id === classId);
   const classAssignments = assignments.filter((a) => a.class_id === classId);
@@ -720,7 +716,6 @@ export const ClassDetailPage: React.FC = () => {
                   } else {
                     await deleteAssignment(confirmAssignmentModal.assignmentId);
                   }
-                  await fetchAssignments();
                   setConfirmAssignmentModal(null);
                 }}
                 className={`px-4 py-2 text-xs font-semibold rounded-xl text-white transition-colors cursor-pointer ${

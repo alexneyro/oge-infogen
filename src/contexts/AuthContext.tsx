@@ -18,57 +18,80 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const activeUserIdRef = useRef<string | null>(null);
   const profileRef = useRef<Profile | null>(null);
+  const inFlightProfileRef = useRef<{ userId: string; reqId: number; promise: Promise<void> } | null>(null);
   const requestIdRef = useRef(0);
   const unmountedRef = useRef(false);
 
-  const fetchProfile = useCallback(async (userId: string, isCancelled?: () => boolean) => {
+  const fetchProfile = useCallback(async (userId: string, options?: { force?: boolean }) => {
+    const force = options?.force ?? false;
+
+    if (!force) {
+      if (profileRef.current?.id === userId) {
+        if (!unmountedRef.current && activeUserIdRef.current === userId) {
+          setLoading(false);
+        }
+        return;
+      }
+      if (inFlightProfileRef.current?.userId === userId) {
+        return inFlightProfileRef.current.promise;
+      }
+    }
+
     const reqId = ++requestIdRef.current;
     setProfileError(false);
 
-    try {
-      const { data, error } = await supabase
-        .from('profiles')
-        .select('*')
-        .eq('id', userId)
-        .single();
+    const promise = (async () => {
+      try {
+        const { data, error } = await supabase
+          .from('profiles')
+          .select('*')
+          .eq('id', userId)
+          .single();
 
-      if (unmountedRef.current || isCancelled?.() || activeUserIdRef.current !== userId || reqId !== requestIdRef.current) {
-        return;
-      }
+        if (unmountedRef.current || activeUserIdRef.current !== userId || reqId !== requestIdRef.current) {
+          return;
+        }
 
-      const fetchedProfile = data as Profile | null;
+        const fetchedProfile = data as Profile | null;
 
-      if (
-        error ||
-        !fetchedProfile ||
-        (fetchedProfile.id !== undefined && fetchedProfile.id !== userId)
-      ) {
+        if (
+          error ||
+          !fetchedProfile ||
+          (fetchedProfile.id !== undefined && fetchedProfile.id !== userId)
+        ) {
+          const hasSameUserProfile = profileRef.current?.id === userId;
+          if (!hasSameUserProfile) {
+            profileRef.current = null;
+            setProfile(null);
+            setProfileError(true);
+          }
+        } else {
+          profileRef.current = fetchedProfile;
+          setProfile(fetchedProfile);
+          setProfileError(false);
+        }
+      } catch {
+        if (unmountedRef.current || activeUserIdRef.current !== userId || reqId !== requestIdRef.current) {
+          return;
+        }
         const hasSameUserProfile = profileRef.current?.id === userId;
         if (!hasSameUserProfile) {
           profileRef.current = null;
           setProfile(null);
           setProfileError(true);
         }
-      } else {
-        profileRef.current = fetchedProfile;
-        setProfile(fetchedProfile);
-        setProfileError(false);
+      } finally {
+        if (inFlightProfileRef.current?.reqId === reqId) {
+          inFlightProfileRef.current = null;
+        }
+        if (!unmountedRef.current && activeUserIdRef.current === userId && reqId === requestIdRef.current) {
+          setLoading(false);
+        }
       }
-    } catch {
-      if (unmountedRef.current || isCancelled?.() || activeUserIdRef.current !== userId || reqId !== requestIdRef.current) {
-        return;
-      }
-      const hasSameUserProfile = profileRef.current?.id === userId;
-      if (!hasSameUserProfile) {
-        profileRef.current = null;
-        setProfile(null);
-        setProfileError(true);
-      }
-    } finally {
-      if (!unmountedRef.current && !isCancelled?.() && activeUserIdRef.current === userId && reqId === requestIdRef.current) {
-        setLoading(false);
-      }
-    }
+    })();
+
+    inFlightProfileRef.current = { userId, reqId, promise };
+    return promise;
   }, []);
 
   const refreshProfile = useCallback(() => {
@@ -76,7 +99,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (!currentUserId || unmountedRef.current) return;
     setLoading(true);
     setProfileError(false);
-    void fetchProfile(currentUserId);
+    void fetchProfile(currentUserId, { force: true });
   }, [fetchProfile]);
 
   const clearPasswordRecovery = useCallback(() => {
@@ -86,7 +109,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   useEffect(() => {
     unmountedRef.current = false;
     let cancelled = false;
-    const isCancelled = () => cancelled;
 
     // Получаем текущую сессию
     supabase.auth.getSession().then(({ data: { session } }) => {
@@ -96,13 +118,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (session?.user) {
         if (activeUserIdRef.current !== session.user.id) {
           profileRef.current = null;
+          inFlightProfileRef.current = null;
           setProfile(null);
         }
         activeUserIdRef.current = session.user.id;
-        void fetchProfile(session.user.id, isCancelled);
+        void fetchProfile(session.user.id);
       } else {
+        requestIdRef.current += 1;
         activeUserIdRef.current = null;
         profileRef.current = null;
+        inFlightProfileRef.current = null;
         setProfile(null);
         setProfileError(false);
         setLoading(false);
@@ -123,16 +148,22 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           setPasswordRecovery(true);
         }
         if (session?.user) {
-          if (activeUserIdRef.current !== session.user.id) {
+          const isSameUser = activeUserIdRef.current === session.user.id;
+          if (!isSameUser) {
             profileRef.current = null;
+            inFlightProfileRef.current = null;
             setProfile(null);
+          } else if (event === 'TOKEN_REFRESHED') {
+            return;
           }
           activeUserIdRef.current = session.user.id;
-          void fetchProfile(session.user.id, isCancelled);
+          void fetchProfile(session.user.id);
         } else {
           setPasswordRecovery(false);
+          requestIdRef.current += 1;
           activeUserIdRef.current = null;
           profileRef.current = null;
+          inFlightProfileRef.current = null;
           setProfile(null);
           setProfileError(false);
           setLoading(false);

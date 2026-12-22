@@ -30,12 +30,12 @@ export interface UseSessionHistoryOptions {
 }
 
 const HISTORY_SELECT =
-  'id, mode, score, max_score, time_spent_seconds, created_at, assignment_id, task_type, status, needs_scoring, assignments(title, assignment_type, set_config)';
+  'id, mode, score, max_score, time_spent_seconds, created_at, assignment_id, task_type, status, needs_scoring, assignments(title, assignment_type, set_code:set_config->>code)';
 
 const HISTORY_ERROR_MESSAGE = 'Не удалось загрузить историю';
 
 export function mapSessionRow(row: any): SessionRecord {
-  const rawSetCode = row?.assignments?.set_config?.code;
+  const rawSetCode = row?.assignments?.set_code ?? row?.assignments?.set_config?.code;
   const setCode =
     typeof rawSetCode === 'string' && rawSetCode.trim()
       ? rawSetCode.trim()

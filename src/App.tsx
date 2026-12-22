@@ -62,6 +62,7 @@ import { usePendingInvite } from './hooks/usePendingInvite';
 import { useAssignments } from './hooks/useAssignments';
 import { useClasses } from './hooks/useClasses';
 import { AssignmentCreateModal } from './components/AssignmentCreateModal';
+import { SlowConnectionNotice } from './components/SlowConnectionNotice';
 import { CabinetLayout } from './layouts/CabinetLayout';
 import { TeacherProfilePage } from './pages/teacher/ProfilePage';
 import { ClassesPage } from './pages/teacher/ClassesPage';
@@ -84,8 +85,6 @@ export default function App() {
     authLoading,
     profileReady: Boolean(profile),
   });
-  const { createAssignment, fetchAssignments } = useAssignments();
-  const { classes } = useClasses();
 
   const [showAuthModal, setShowAuthModal] = useState(false);
   const [authModalFromInvite, setAuthModalFromInvite] = useState(false);
@@ -1237,24 +1236,6 @@ export default function App() {
     setAssignmentModalOpen(true);
   };
 
-  const handleAssignmentSubmit = async (params: { classId: string; title: string; dueDate: string | null; maxAttempts: number | null; hideReview?: boolean; assignmentType: 'homework' | 'classwork'; studentIds?: string[] }) => {
-    if (!pendingAssignment) return;
-    const res = await createAssignment({
-      classId: params.classId,
-      title: params.title,
-      variantSeed: pendingAssignment.seed,
-      setConfig: pendingAssignment.setConfig,
-      dueDate: params.dueDate,
-      maxAttempts: params.maxAttempts,
-      hideReview: params.hideReview ?? false,
-      assignmentType: params.assignmentType,
-      studentIds: params.studentIds,
-    });
-    if (res.error) {
-      throw new Error(res.error);
-    }
-  };
-
   const handleSelectTask = (id: number) => {
     setSelectedTaskId(id);
     setTaskInstance(null); // Clear previous generated task to show "Ready to Generate" state
@@ -2398,15 +2379,11 @@ export default function App() {
         )}
       </AnimatePresence>
 
-      {assignmentModalOpen && pendingAssignment && (
-        <AssignmentCreateModal
+      {assignmentModalOpen && pendingAssignment && profile?.role === 'teacher' && (
+        <TeacherAssignmentCreateModalContainer
           isOpen={assignmentModalOpen}
           onClose={() => { setAssignmentModalOpen(false); setPendingAssignment(null); }}
-          defaultTitle={pendingAssignment.title}
-          variantSeed={pendingAssignment.seed}
-          setConfig={pendingAssignment.setConfig}
-          classes={classes}
-          onSubmit={handleAssignmentSubmit}
+          pendingAssignment={pendingAssignment}
         />
       )}
 
@@ -2438,7 +2415,58 @@ export default function App() {
       </Route>
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>
+    <SlowConnectionNotice />
     <ResetPasswordModal isOpen={passwordRecovery} onDone={clearPasswordRecovery} />
     </>
+  );
+}
+
+function TeacherAssignmentCreateModalContainer({
+  isOpen,
+  onClose,
+  pendingAssignment,
+}: {
+  isOpen: boolean;
+  onClose: () => void;
+  pendingAssignment: { title: string; seed: string; setConfig: Record<string, unknown> };
+}) {
+  const { createAssignment } = useAssignments({ autoFetch: false });
+  const { classes } = useClasses();
+
+  const handleSubmit = async (params: {
+    classId: string;
+    title: string;
+    dueDate: string | null;
+    maxAttempts: number | null;
+    hideReview?: boolean;
+    assignmentType: 'homework' | 'classwork';
+    studentIds?: string[];
+  }) => {
+    const res = await createAssignment({
+      classId: params.classId,
+      title: params.title,
+      variantSeed: pendingAssignment.seed,
+      setConfig: pendingAssignment.setConfig,
+      dueDate: params.dueDate,
+      maxAttempts: params.maxAttempts,
+      hideReview: params.hideReview ?? false,
+      assignmentType: params.assignmentType,
+      studentIds: params.studentIds,
+    });
+    if (res.error) {
+      throw new Error(res.error);
+    }
+  };
+
+  return (
+    <AssignmentCreateModal
+      isOpen={isOpen}
+      onClose={onClose}
+      defaultTitle={pendingAssignment.title}
+      variantSeed={pendingAssignment.seed}
+      setConfig={pendingAssignment.setConfig}
+      classes={classes}
+      onSubmit={handleSubmit}
+    />
   );
 }

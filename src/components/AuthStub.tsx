@@ -43,6 +43,7 @@ export const AuthStub: React.FC = () => {
     notifications,
     unreadCount,
     loading: notifLoading,
+    fetchNotifications,
     markAsRead,
     markAllAsRead,
   } = useNotifications();
@@ -241,6 +242,7 @@ export const AuthStub: React.FC = () => {
             onClick={() => {
               setShowNotifications(true);
               setIsDropdownOpen(false);
+              void fetchNotifications();
             }}
             className="w-full flex items-center justify-between px-3 py-2 text-xs text-theme-text hover:bg-theme-bg rounded-lg transition-colors cursor-pointer text-left"
           >

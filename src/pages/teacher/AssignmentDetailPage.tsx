@@ -221,7 +221,7 @@ export const AssignmentDetailPage: React.FC = () => {
         // a) запрос к assignments с join classes(name)
         const { data: assignRow, error: assignErr } = await (supabase as any)
           .from('assignments')
-          .select('*, classes(name)')
+          .select('id, title, class_id, due_date, max_attempts, is_active, assignment_type, audience, created_at, set_code:set_config->>code, classes(name)')
           .eq('id', assignmentId)
           .maybeSingle();
 
@@ -240,7 +240,7 @@ export const AssignmentDetailPage: React.FC = () => {
           assignment_type: assignRow.assignment_type || 'homework',
           audience: assignRow.audience ?? 'class',
           created_at: assignRow.created_at,
-          set_config: assignRow.set_config,
+          set_config: assignRow.set_code ? { code: assignRow.set_code } : (assignRow.set_config ?? null),
         };
         if (cancelled) return;
         setAssignment(detail);
